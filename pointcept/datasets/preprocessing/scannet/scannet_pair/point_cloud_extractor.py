@@ -84,7 +84,7 @@ def extractor(input_path, output_path):
             points[:, 1] = Y
             points[:, 2] = uv_depth[:, 2]
             points_world = np.dot(points, np.transpose(pose))
-            print(points_world.shape)
+            # print(points_world.shape)
 
             pcd = dict(coord=points_world[:, :3], color=colors)
             # pcd_save = np.zeros((points_world.shape[0], 7))

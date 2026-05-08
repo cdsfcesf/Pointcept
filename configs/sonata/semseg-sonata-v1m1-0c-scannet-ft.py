@@ -8,6 +8,8 @@ clip_grad = 3.0
 empty_cache = False
 enable_amp = True
 
+enable_wandb = False
+
 # model settings
 model = dict(
     type="DefaultSegmentorV2",
@@ -52,10 +54,10 @@ model = dict(
 
 # scheduler settings
 epoch = 800
-optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
+optimizer = dict(type="AdamW", lr=0.004, weight_decay=0.02)
 scheduler = dict(
     type="OneCycleLR",
-    max_lr=[0.002, 0.0002],
+    max_lr=[0.004, 0.0004],
     pct_start=0.05,
     anneal_strategy="cos",
     div_factor=10.0,

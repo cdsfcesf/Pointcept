@@ -236,6 +236,25 @@ class RandomDropout(object):
 
 
 @TRANSFORMS.register_module()
+class RandomDropoutTo(object):
+    def __init__(self, max_point=102400):
+        self.max_point = max_point
+
+    def __call__(self, data_dict):
+        n = len(data_dict["coord"])
+        if n > self.max_point:
+            idx = np.random.choice(n, self.max_point, replace=False)
+            if "sampled_index" in data_dict:
+                # for ScanNet data efficient, we need to make sure labeled point is sampled.
+                idx = np.unique(np.append(idx, data_dict["sampled_index"]))
+                mask = np.zeros_like(data_dict["segment"]).astype(bool)
+                mask[data_dict["sampled_index"]] = True
+                data_dict["sampled_index"] = np.where(mask[idx])[0]
+            data_dict = index_operator(data_dict, idx)
+        return data_dict
+
+
+@TRANSFORMS.register_module()
 class RandomRotate(object):
     def __init__(self, angle=None, center=None, axis="z", always_apply=False, p=0.5):
         self.angle = [-1, 1] if angle is None else angle
@@ -1454,4 +1473,18 @@ class ImgAugmentation(object):
         correspondence[~mask] = np.array([-1, -1])
         correspondence[mask] -= np.array(self.crop_start)
         point["correspondence"] = correspondence.reshape(correspondence_shape)
+        return point
+
+
+@TRANSFORMS.register_module()
+class SegmentRemap(object):
+    def __init__(
+        self,
+        mapping,
+    ):
+        self.mapping = mapping
+
+    def __call__(self, point):
+        m = lambda x: (self.mapping[x] if x >= 0 else -1)
+        point["segment"].apply_(m)
         return point

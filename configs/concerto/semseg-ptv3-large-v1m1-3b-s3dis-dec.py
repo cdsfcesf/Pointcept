@@ -8,6 +8,8 @@ clip_grad = 3.0
 empty_cache = False
 enable_amp = True
 
+enable_wandb = False
+
 # model settings
 model = dict(
     type="DefaultSegmentorV2",
@@ -51,12 +53,16 @@ model = dict(
 )
 
 # scheduler settings
-epoch = 3000
+epoch = 1000
+# eval_epoch = 10
+
 optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
 scheduler = dict(
     type="OneCycleLR",
-    max_lr=[0.002, 0.0002],
-    pct_start=0.05,
+    # max_lr=[0.002, 0.0002],
+    # pct_start=0.05,
+    max_lr=[0.0001, 0.00001],
+    pct_start=0.1,
     anneal_strategy="cos",
     div_factor=10.0,
     final_div_factor=1000.0,
@@ -155,6 +161,76 @@ data = dict(
         ],
         test_mode=False,
     ),
+    extra_val=[
+        # cbims dataset
+        dict(
+            type='S3DISDataset',
+            split="Part_2",
+            data_root='data/cbims',
+            transform=[
+                dict(type="CenterShift", apply_z=True),
+                dict(type="Copy", keys_dict={"segment": "origin_segment"}),
+                dict(
+                    type="GridSample",
+                    grid_size=0.02,
+                    hash_type="fnv",
+                    mode="train",
+                    return_grid_coord=True,
+                    return_inverse=True,
+                ),
+                dict(type="CenterShift", apply_z=False),
+                dict(type="NormalizeColor"),
+                dict(type="ToTensor"),
+                dict(
+                    type="Collect",
+                    keys=("coord", "grid_coord", "segment", "origin_segment", "inverse"),
+                    feat_keys=("coord", "color", "normal"),
+                ),
+            ],
+            test_mode=False,
+        ),
+        # bimnet dataset
+        dict(
+            type='S3DISDataset',
+            split="Part_2",
+            data_root='data/bimnet',
+            transform=[
+                dict(type="CenterShift", apply_z=True),
+                dict(type="Copy", keys_dict={"segment": "origin_segment"}),
+                dict(
+                    type="GridSample",
+                    grid_size=0.02,
+                    hash_type="fnv",
+                    mode="train",
+                    return_grid_coord=True,
+                    return_inverse=True,
+                ),
+                dict(type="CenterShift", apply_z=False),
+                dict(type="NormalizeColor"),
+                dict(type="ToTensor"),
+                dict(
+                    type="Collect",
+                    keys=("coord", "grid_coord", "segment", "origin_segment", "inverse"),
+                    feat_keys=("coord", "color", "normal"),
+                ),
+            ],
+            test_mode=False,
+        ),
+    ],
+    extra_val_cfg=[
+        dict(
+            num_classes=18,
+            class_mapping=[2, 1, 5, 3, 9, 7, 4, 17, 17, 17, 17, 17, 17],
+            label_set=[1, 2, 3, 4, 5, 7, 9],
+            label_names=['floor', 'ceiling', 'beam', 'door', 'wall', 'window', 'column'],
+        ),
+        dict(
+            num_classes=14,
+            class_mapping=[1, 1, 0, 2, 3, 5, 4, 13, 13, 13, 13, 13, 13],
+            label_set=[0, 1, 2, 3, 4, 5],
+            label_names=['wall', 'slab', 'beam', 'column', 'door', 'window'],
+        ),
+    ],
     test=dict(
         type=dataset_type,
         split="Area_5",
@@ -318,7 +394,8 @@ data = dict(
 hooks = [
     dict(
         type="CheckpointLoader",
-        keywords="module.student.backbone",
+        # keywords="module.student.backbone",
+        keywords="module",
         replacement="module.backbone",
     ),
     dict(type="IterationTimer", warmup_iter=2),

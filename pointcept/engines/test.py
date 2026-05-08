@@ -20,14 +20,18 @@ from .defaults import create_ddp_model
 import pointcept.utils.comm as comm
 from pointcept.datasets import build_dataset, collate_fn
 from pointcept.models import build_model
+from pointcept.utils.visualization import save_point_cloud
 from pointcept.utils.logger import get_root_logger
 from pointcept.utils.registry import Registry
 from pointcept.utils.misc import (
     AverageMeter,
     intersection_and_union,
     intersection_and_union_gpu,
+    intersection_and_union_topk,
     make_dirs,
 )
+from tqdm import tqdm
+from pointcept.utils.web_visualizer import visualize_and_interact
 
 try:
     import pointops
@@ -163,6 +167,10 @@ class SemSegTester(TesterBase):
                 os.path.join(save_path, "submit", "test", "submission.json"), "w"
             ) as f:
                 json.dump(submission, f, indent=4)
+        
+        # cls_filter = [0, 1, 2, 4, 5, 6, 9, 13]
+        cls_filter = None
+
         comm.synchronize()
         record = {}
         # fragment inference
@@ -183,13 +191,18 @@ class SemSegTester(TesterBase):
                 if "origin_segment" in data_dict.keys():
                     segment = data_dict["origin_segment"]
             else:
+                if len(fragment_list) == 1 and self.cfg.data.test.test_cfg.voxelize_train_mode:
+                    # TRAIN_MODE
+                    segment = fragment_list[0]['segment'].cpu().numpy()
                 pred = torch.zeros((segment.size, self.cfg.data.num_classes)).cuda()
-                for i in range(len(fragment_list)):
+                # print("segment: ", segment.shape, segment)
+                for i in tqdm(range(len(fragment_list))):
                     fragment_batch_size = 1
                     s_i, e_i = i * fragment_batch_size, min(
                         (i + 1) * fragment_batch_size, len(fragment_list)
                     )
                     input_dict = collate_fn(fragment_list[s_i:e_i])
+                    # print(f'{i}-th input_dict: ', input_dict['coord'].shape)
                     for key in input_dict.keys():
                         if isinstance(input_dict[key], torch.Tensor):
                             input_dict[key] = input_dict[key].cuda(non_blocking=True)
@@ -203,23 +216,26 @@ class SemSegTester(TesterBase):
                         for be in input_dict["offset"]:
                             pred[idx_part[bs:be], :] += pred_part[bs:be]
                             bs = be
-
-                    logger.info(
-                        "Test: {}/{}-{data_name}, Batch: {batch_idx}/{batch_num}".format(
-                            idx + 1,
-                            len(self.test_loader),
-                            data_name=data_name,
-                            batch_idx=i,
-                            batch_num=len(fragment_list),
-                        )
-                    )
+                    # print('idx_part', idx_part)
+                    # logger.info(
+                    #     "Test: {}/{}-{data_name}, Batch: {batch_idx}/{batch_num}".format(
+                    #         idx + 1,
+                    #         len(self.test_loader),
+                    #         data_name=data_name,
+                    #         batch_idx=i,
+                    #         batch_num=len(fragment_list),
+                    #     )
+                    # )
+                # exit(0)
                 if self.cfg.data.test.type == "ScanNetPPDataset":
                     pred = pred.topk(3, dim=1)[1].data.cpu().numpy()
                 else:
+                    topk_pred = pred.topk(3, dim=1)[1].data.cpu().numpy()
                     pred = pred.max(1)[1].data.cpu().numpy()
                 if "origin_segment" in data_dict.keys():
                     assert "inverse" in data_dict.keys()
                     pred = pred[data_dict["inverse"]]
+                    topk_pred = topk_pred[data_dict["inverse"]]
                     segment = data_dict["origin_segment"]
                 np.save(pred_save_path, pred)
             if (
@@ -272,10 +288,19 @@ class SemSegTester(TesterBase):
                         "{}_lidarseg.bin".format(data_name),
                     )
                 )
+            
+            pred_origin = pred.copy()
+            if hasattr(self.cfg.data, 'test_cfg') and self.cfg.data.test_cfg.class_mapping is not None:
+                assert len(self.cfg.data.test_cfg.class_mapping) == self.trainer.cfg.data.num_classes
+                for src_class, tar_class in enumerate(self.cfg.data.test_cfg.class_mapping):
+                    pred[pred == src_class] = tar_class
 
             intersection, union, target = intersection_and_union(
                 pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
             )
+            # intersection, union, target = intersection_and_union_topk(
+            #     pred, topk_pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+            # )
             intersection_meter.update(intersection)
             union_meter.update(union)
             target_meter.update(target)
@@ -283,13 +308,24 @@ class SemSegTester(TesterBase):
                 intersection=intersection, union=union, target=target
             )
 
+            # coord = np.load(f'./data/scannet/val/{data_name}/coord.npy')
+            # results = np.concatenate([coord, np.expand_dims(pred, axis=1)], axis=1)
+            # print(results.shape)
+            # np.savetxt(f'./results/{data_name}.txt', results)
+
             mask = union != 0
             iou_class = intersection / (union + 1e-10)
             iou = np.mean(iou_class[mask])
             acc = sum(intersection) / (sum(target) + 1e-10)
 
-            m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
-            m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
+            # print(iou_class)
+
+            if cls_filter is not None:
+                m_iou = np.mean((intersection_meter.sum / (union_meter.sum + 1e-10))[cls_filter])
+                m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
+            else:
+                m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
+                m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
 
             batch_time.update(time.time() - start)
             logger.info(
@@ -308,6 +344,18 @@ class SemSegTester(TesterBase):
                     m_iou=m_iou,
                 )
             )
+
+            if hasattr(self.cfg.data.test_cfg, 'visualize_web') and self.cfg.data.test_cfg.visualize_web:
+                # print(data_dict['coord'].shape, segment.shape, pred.shape, segment, pred)
+                # np.savetxt('pc.txt', np.concatenate((data_dict['coord'], segment.reshape(-1, 1)), axis=1))
+                visualize_and_interact(data_dict['coord'],
+                                       data_dict['color'],
+                                       segment,
+                                       pred_origin,
+                                       pred,
+                                       self.cfg.data.test_cfg.class_names,
+                                       self.cfg.data.test_cfg.port)
+            # break
 
         logger.info("Syncing ...")
         comm.synchronize()
@@ -333,9 +381,15 @@ class SemSegTester(TesterBase):
 
             iou_class = intersection / (union + 1e-10)
             accuracy_class = intersection / (target + 1e-10)
-            mIoU = np.mean(iou_class)
-            mAcc = np.mean(accuracy_class)
-            allAcc = sum(intersection) / (sum(target) + 1e-10)
+
+            if cls_filter is not None:
+                mIoU = np.mean(iou_class[cls_filter])
+                mAcc = np.mean(accuracy_class[cls_filter])
+                allAcc = sum(intersection[cls_filter]) / (sum(target[cls_filter]) + 1e-10)
+            else:
+                mIoU = np.mean(iou_class)
+                mAcc = np.mean(accuracy_class)
+                allAcc = sum(intersection) / (sum(target) + 1e-10)
 
             logger.info(
                 "Val result: mIoU/mAcc/allAcc {:.4f}/{:.4f}/{:.4f}".format(
@@ -351,6 +405,16 @@ class SemSegTester(TesterBase):
                         accuracy=accuracy_class[i],
                     )
                 )
+            if cls_filter is not None:
+                for i, cls in enumerate(cls_filter):
+                    logger.info(
+                        "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
+                            idx=i,
+                            name=self.cfg.data.names[cls],
+                            iou=iou_class[cls],
+                            accuracy=accuracy_class[cls],
+                        )
+                    )
             logger.info("<<<<<<<<<<<<<<<<< End Evaluation <<<<<<<<<<<<<<<<<")
 
     @staticmethod

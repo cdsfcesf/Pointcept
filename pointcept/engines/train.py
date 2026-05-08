@@ -145,6 +145,8 @@ class Trainer(TrainerBase):
         self.train_loader = self.build_train_loader()
         self.logger.info("=> Building val dataset & dataloader ...")
         self.val_loader = self.build_val_loader()
+        self.logger.info("=> Building extra val dataset & dataloader ...")
+        self.extra_val_loaders = self.build_extra_val_loaders()
         self.logger.info("=> Building optimize, scheduler, scaler(amp) ...")
         self.optimizer = self.build_optimizer()
         self.scheduler = self.build_scheduler()
@@ -331,6 +333,27 @@ class Trainer(TrainerBase):
                 collate_fn=collate_fn,
             )
         return val_loader
+    
+    def build_extra_val_loaders(self):
+        extra_val_loaders = []
+        if self.cfg.evaluate and 'extra_val' in self.cfg.data:
+            for val_cfg in self.cfg.data.extra_val:
+                val_data = build_dataset(val_cfg)
+                if comm.get_world_size() > 1:
+                    val_sampler = torch.utils.data.distributed.DistributedSampler(val_data)
+                else:
+                    val_sampler = None
+                val_loader = torch.utils.data.DataLoader(
+                    val_data,
+                    batch_size=self.cfg.batch_size_val_per_gpu,
+                    shuffle=False,
+                    num_workers=self.cfg.num_worker_per_gpu,
+                    pin_memory=True,
+                    sampler=val_sampler,
+                    collate_fn=collate_fn,
+                )
+                extra_val_loaders.append(val_loader)
+        return extra_val_loaders
 
     def build_optimizer(self):
         return build_optimizer(self.cfg.optimizer, self.model, self.cfg.param_dicts)
@@ -343,6 +366,7 @@ class Trainer(TrainerBase):
             * self.cfg.eval_epoch
             // self.cfg.gradient_accumulation_steps
         )
+        print(f'len(self.train_loader) = {len(self.train_loader)}, self.cfg.eval_epoch = {self.cfg.eval_epoch}, self.cfg.gradient_accumulation_steps = {self.cfg.gradient_accumulation_steps}, self.cfg.scheduler.total_steps = {self.cfg.scheduler.total_steps}')
         return build_scheduler(self.cfg.scheduler, self.optimizer)
 
     def build_scaler(self):

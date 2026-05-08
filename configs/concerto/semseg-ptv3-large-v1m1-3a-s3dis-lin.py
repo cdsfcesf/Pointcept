@@ -8,6 +8,8 @@ clip_grad = 3.0
 empty_cache = False
 enable_amp = True
 
+enable_wandb = False
+
 # model settings
 model = dict(
     type="DefaultSegmentorV2",

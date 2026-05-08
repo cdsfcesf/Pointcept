@@ -163,7 +163,8 @@ class DefaultDataset(Dataset):
         # load data
         data_dict = self.get_data(idx)
         data_dict = self.transform(data_dict)
-        result_dict = dict(segment=data_dict.pop("segment"), name=data_dict.pop("name"))
+        # result_dict = dict(segment=data_dict.pop("segment"), name=data_dict.pop("name"))
+        result_dict = dict(segment=data_dict["segment"], name=data_dict.pop("name"), coord=data_dict["origin_coord"], color=data_dict["origin_color"])
         if "origin_segment" in data_dict:
             assert "inverse" in data_dict
             result_dict["origin_segment"] = data_dict.pop("origin_segment")
@@ -177,6 +178,10 @@ class DefaultDataset(Dataset):
         for data in data_dict_list:
             if self.test_voxelize is not None:
                 data_part_list = self.test_voxelize(data)
+                # TRAIN MODE
+                if not isinstance(data_part_list, list):
+                    data_part_list["index"] = np.arange(data_part_list["coord"].shape[0])
+                    data_part_list = [data_part_list]
             else:
                 data["index"] = np.arange(data["coord"].shape[0])
                 data_part_list = [data]

@@ -50,6 +50,34 @@ def intersection_and_union(output, target, K, ignore_index=-1):
     return area_intersection, area_union, area_target
 
 
+def intersection_and_union_topk(output, output_topk, target, K, ignore_index=-1):
+    # 'K' classes, output and target sizes are N or N * L or N * H * W, each value in range 0 to K - 1.
+    print(output.shape, output_topk.shape, target.shape)
+    assert output.ndim in [1, 2, 3]
+    assert output.shape == target.shape
+    assert output_topk.shape[:-1] == target.shape
+    topk = output_topk.shape[-1]
+    output = output.reshape(output.size).copy()
+    output_topk = output_topk.reshape(output_topk.size // topk, topk).copy()
+    target = target.reshape(target.size)
+    
+    output[np.where(target == ignore_index)[0]] = ignore_index
+    output_topk[np.where(target == ignore_index)[0]] = ignore_index
+
+    repeated_target = np.repeat(np.expand_dims(target, axis=1), repeats=topk, axis=1)
+    TP = (output_topk == repeated_target).any(axis=1)
+    intersection = target[TP]
+    area_intersection, _ = np.histogram(intersection, bins=np.arange(K + 1))
+
+    union = np.concatenate((target, output[~TP]))
+    area_union, _ = np.histogram(union, bins=np.arange(K + 1))
+    # area_output, _ = np.histogram(output, bins=np.arange(K + 1))
+    # area_union = area_output + area_target - area_intersection
+
+    area_target, _ = np.histogram(target, bins=np.arange(K + 1))
+    return area_intersection, area_union, area_target
+
+
 def intersection_and_union_gpu(output, target, k, ignore_index=-1):
     # 'K' classes, output and target sizes are N or N * L or N * H * W, each value in range 0 to K - 1.
     assert output.dim() in [1, 2, 3]

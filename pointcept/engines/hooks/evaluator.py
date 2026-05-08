@@ -126,6 +126,135 @@ class SemSegEvaluator(HookBase):
     def after_epoch(self):
         if self.trainer.cfg.evaluate:
             self.eval()
+            # additional val sets
+            for i, loader in enumerate(self.trainer.extra_val_loaders):
+                self.eval_extra(i,
+                                loader,
+                                self.trainer.cfg.data.extra_val_cfg[i],
+                                name=self.trainer.cfg.data.extra_val[i].data_root[5:])
+
+    def eval_extra(self, id, val_loader, cfg, name=None):
+        self.trainer.logger.info(f">>>>>>>>>>>>>>>> Start Extra Evaluation {id} ({name}) >>>>>>>>>>>>>>>>")
+        self.trainer.model.eval()
+        for i, input_dict in enumerate(val_loader):
+            for key in input_dict.keys():
+                if isinstance(input_dict[key], torch.Tensor):
+                    input_dict[key] = input_dict[key].cuda(non_blocking=True)
+
+            # remove segment to avoid calculate CE loss with different n_classes
+            segment = input_dict.pop('segment')
+
+            with torch.no_grad():
+                output_dict = self.trainer.model(input_dict)
+            output = output_dict["seg_logits"]
+            # loss = output_dict["loss"]
+            pred = output.max(1)[1]
+            # segment = input_dict["segment"]
+            if "inverse" in input_dict.keys():
+                assert "origin_segment" in input_dict.keys()
+                pred = pred[input_dict["inverse"]]
+                segment = input_dict["origin_segment"]
+            
+            # pred transform
+            if 'class_mapping' in cfg:
+                assert len(cfg.class_mapping) == self.trainer.cfg.data.num_classes
+                for src_class, tar_class in enumerate(cfg.class_mapping):
+                    pred[pred == src_class] = tar_class
+
+            intersection, union, target = intersection_and_union_gpu(
+                pred,
+                segment,
+                cfg.num_classes,
+                self.trainer.cfg.data.ignore_index,
+            )
+            if comm.get_world_size() > 1:
+                dist.all_reduce(intersection), dist.all_reduce(union), dist.all_reduce(
+                    target
+                )
+            intersection, union, target = (
+                intersection.cpu().numpy(),
+                union.cpu().numpy(),
+                target.cpu().numpy(),
+            )
+            # Here there is no need to sync since sync happened in dist.all_reduce
+            self.trainer.storage.put_scalar(f"val_intersection_ex{id}", intersection)
+            self.trainer.storage.put_scalar(f"val_union_ex{id}", union)
+            self.trainer.storage.put_scalar(f"val_target_ex{id}", target)
+            # self.trainer.storage.put_scalar("val_loss", loss.item())
+            info = "Test: [{iter}/{max_iter}] ".format(
+                iter=i + 1, max_iter=len(val_loader)
+            )
+            if "origin_coord" in input_dict.keys():
+                info = "Interp. " + info
+            self.trainer.logger.info(
+                info
+                # + "Loss {loss:.4f} ".format(
+                #     iter=i + 1, max_iter=len(self.trainer.val_loader), loss=loss.item()
+                # )
+            )
+        # loss_avg = self.trainer.storage.history("val_loss").avg
+        intersection = self.trainer.storage.history(f"val_intersection_ex{id}").total
+        union = self.trainer.storage.history(f"val_union_ex{id}").total
+        target = self.trainer.storage.history(f"val_target_ex{id}").total
+        
+        # selected_classes = [
+        #     i for i in cfg.label_set if union[i] != 0
+        # ]
+        iou_class = intersection / (union + 1e-10)
+        acc_class = intersection / (target + 1e-10)
+        m_iou = np.mean(iou_class[cfg.label_set])
+        m_acc = np.mean(acc_class[cfg.label_set])
+        all_acc = sum(intersection[cfg.label_set]) / (sum(target[cfg.label_set]) + 1e-10)
+        self.trainer.logger.info(
+            "Val result: mIoU/mAcc/allAcc {:.4f}/{:.4f}/{:.4f}.".format(
+                m_iou, m_acc, all_acc
+            )
+        )
+        for i in range(len(cfg.label_set)):
+            self.trainer.logger.info(
+                "Class_{idx}-{name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
+                    idx=cfg.label_set[i],
+                    name=cfg.label_names[i],
+                    iou=iou_class[cfg.label_set[i]],
+                    accuracy=acc_class[cfg.label_set[i]],
+                )
+            )
+        current_epoch = self.trainer.epoch + 1
+        if self.trainer.writer is not None:
+            # self.trainer.writer.add_scalar("val/loss", loss_avg, current_epoch)
+            self.trainer.writer.add_scalar(f"val_{name}/mIoU", m_iou, current_epoch)
+            self.trainer.writer.add_scalar(f"val_{name}/mAcc", m_acc, current_epoch)
+            self.trainer.writer.add_scalar(f"val_{name}/allAcc", all_acc, current_epoch)
+            if self.trainer.cfg.enable_wandb:
+                wandb.log(
+                    {
+                        "Epoch": current_epoch,
+                        # "val/loss": loss_avg,
+                        f"val_{name}/mIoU": m_iou,
+                        f"val_{name}/mAcc": m_acc,
+                        f"val_{name}/allAcc": all_acc,
+                    },
+                    step=wandb.run.step,
+                )
+            if self.write_cls_iou:
+                for i in range(len(cfg.label_set)):
+                    self.trainer.writer.add_scalar(
+                        f"val_{name}_per_class/cls_{cfg.label_set[i]}-{cfg.label_names[i]} IoU",
+                        iou_class[cfg.label_set[i]],
+                        current_epoch,
+                    )
+                if self.trainer.cfg.enable_wandb:
+                    for i in range(cfg.label_set):
+                        wandb.log(
+                            {
+                                "Epoch": current_epoch,
+                                f"val_ex{id}/cls_{cfg.label_set[i]}-{cfg.label_names[i]} IoU": iou_class[
+                                    cfg.label_set[i]
+                                ],
+                            },
+                            step=wandb.run.step,
+                        )
+        self.trainer.logger.info(f"<<<<<<<<<<<<<<<<< End Evaluation {id} ({name}) <<<<<<<<<<<<<<<<<")
 
     def eval(self):
         self.trainer.logger.info(">>>>>>>>>>>>>>>> Start Evaluation >>>>>>>>>>>>>>>>")

@@ -1,11 +1,15 @@
 _base_ = ["../_base_/default_runtime.py"]
 
 # misc custom setting
+# batch_size = 24  # bs: total bs in all gpus
+# num_worker = 48
 batch_size = 12  # bs: total bs in all gpus
 num_worker = 24
 mix_prob = 0.8
 empty_cache = False
 enable_amp = True
+
+enable_wandb = False
 
 # model settings
 model = dict(
@@ -53,6 +57,7 @@ model = dict(
 
 # scheduler settings
 epoch = 3000
+eval_epoch = 50
 optimizer = dict(type="AdamW", lr=0.006, weight_decay=0.05)
 scheduler = dict(
     type="OneCycleLR",
@@ -111,7 +116,7 @@ data = dict(
             # dict(type="RandomColorDrop", p=0.2, color_augment=0.0),
             dict(
                 type="GridSample",
-                grid_size=0.02,
+                grid_size=0.04,
                 hash_type="fnv",
                 mode="train",
                 return_grid_coord=True,
@@ -139,7 +144,7 @@ data = dict(
             dict(type="Copy", keys_dict={"segment": "origin_segment"}),
             dict(
                 type="GridSample",
-                grid_size=0.02,
+                grid_size=0.04,
                 hash_type="fnv",
                 mode="train",
                 return_grid_coord=True,
@@ -171,19 +176,33 @@ data = dict(
                 grid_size=0.02,
                 hash_type="fnv",
                 mode="test",
+                # mode="train",
                 return_grid_coord=True,
             ),
+            # voxelize_train_mode=True,
+            voxelize_train_mode=False,
             crop=None,
             post_transform=[
                 dict(type="CenterShift", apply_z=False),
+                # dict(type="RandomDropoutTo", max_point=70000),
                 dict(type="ToTensor"),
                 dict(
                     type="Collect",
-                    keys=("coord", "grid_coord", "index"),
+                    # keys=("coord", "grid_coord", "index"),
+                    keys=("coord", "grid_coord", "segment", "index"),
                     feat_keys=("color", "normal"),
                 ),
             ],
             aug_transform=[
+                # [
+                #     dict(
+                #         type="RandomRotateTargetAngle",
+                #         angle=[0],
+                #         axis="z",
+                #         center=[0, 0, 0],
+                #         p=1,
+                #     )
+                # ],
                 [dict(type="RandomScale", scale=[0.9, 0.9])],
                 [dict(type="RandomScale", scale=[0.95, 0.95])],
                 [dict(type="RandomScale", scale=[1, 1])],
