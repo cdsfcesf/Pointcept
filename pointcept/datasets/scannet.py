@@ -32,6 +32,7 @@ class ScanNetDataset(DefaultDataset):
         "normal",
         "segment20",
         "instance",
+        "difference",
     ]
     class2id = np.array(VALID_CLASS_IDS_20)
 

@@ -16,7 +16,8 @@ while true; do
         # scripts/train.sh -m 1 -g 4 -d s3dis -c semseg-pt-v3m1-0-base -n semseg-pt-v3m1-0-base-3000-6e-3-0.04 -r true
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6a-multi-ft -n semseg-ptv3-large-v1m1-6a-cbims1600-s3dis200-ft-partialloss-50-1e-4-0.3 -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-ft -n semseg-ptv3-large-v1m1-6b-ppt-ft-100-1e-4-0.3 -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
-        scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-sonata-ft -n semseg-ptv3-large-v1m1-6b-ppt-sonata-ft-100-1e-4-0.3 -r true -w /home/liyunfei/SceneTTT/exp/sonata/pretrain-sonata-v1m1-0-base.pth
+        # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-sonata-ft -n semseg-ptv3-large-v1m1-6b-ppt-sonata-ft-100-1e-4-0.3 -r true -w /home/liyunfei/SceneTTT/exp/sonata/pretrain-sonata-v1m1-0-base.pth
+        scripts/train.sh -m 1 -g 8 -d sceneTTT -c joint-train-sceneTTT-v1m1-scannet -n joint-train-sceneTTT-v1m1-scannet -r true
         sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."

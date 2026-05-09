@@ -49,6 +49,7 @@ class DefaultDataset(Dataset):
         split="train",
         data_root="data/dataset",
         transform=None,
+        multiview_transform=None,
         test_mode=False,
         test_cfg=None,
         cache=False,
@@ -59,6 +60,10 @@ class DefaultDataset(Dataset):
         self.data_root = data_root
         self.split = split
         self.transform = Compose(transform)
+        if multiview_transform is not None:
+            self.multiview_transform = Compose(multiview_transform)
+        else:
+            self.multiview_transform = None
         self.cache = cache
         self.ignore_index = ignore_index
         self.loop = (
@@ -74,6 +79,8 @@ class DefaultDataset(Dataset):
             )
             self.post_transform = Compose(self.test_cfg.post_transform)
             self.aug_transform = [Compose(aug) for aug in self.test_cfg.aug_transform]
+            if 'scene_transform' in self.test_cfg:
+                self.scene_transform = Compose(self.test_cfg.scene_transform)
 
         self.data_list = self.get_data_list()
         logger = get_root_logger()
@@ -156,19 +163,31 @@ class DefaultDataset(Dataset):
     def prepare_train_data(self, idx):
         # load data
         data_dict = self.get_data(idx)
-        data_dict = self.transform(data_dict)
-        return data_dict
+        # data_dict = self.transform(data_dict)
+        result_dict = self.transform(data_dict)
+        if self.multiview_transform is not None:
+            result_dict['multiview_dict'] = self.multiview_transform(data_dict)
+        return result_dict
 
     def prepare_test_data(self, idx):
         # load data
         data_dict = self.get_data(idx)
         data_dict = self.transform(data_dict)
         # result_dict = dict(segment=data_dict.pop("segment"), name=data_dict.pop("name"))
-        result_dict = dict(segment=data_dict["segment"], name=data_dict.pop("name"), coord=data_dict["origin_coord"], color=data_dict["origin_color"])
+        # result_dict = dict(segment=data_dict["segment"], name=data_dict.pop("name"), coord=data_dict["origin_coord"], color=data_dict["origin_color"])
+        result_dict = dict(segment=data_dict["segment"], name=data_dict.pop("name"))
+        
         if "origin_segment" in data_dict:
             assert "inverse" in data_dict
             result_dict["origin_segment"] = data_dict.pop("origin_segment")
             result_dict["inverse"] = data_dict.pop("inverse")
+
+        if 'scene_transform' in self.test_cfg:
+            scene_dict = self.scene_transform(deepcopy(data_dict))
+            result_dict["scene_dict"] = scene_dict
+
+        if self.multiview_transform is not None:
+            result_dict['multiview_dict'] = self.multiview_transform(data_dict)
 
         data_dict_list = []
         for aug in self.aug_transform:
