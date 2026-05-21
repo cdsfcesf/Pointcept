@@ -7,10 +7,10 @@ batch_size = 2  # 24 works well on 4090*4
 seed = 21820031
 
 # default on 4090*8
-# batch_size = 24
-# num_worker = 48
-batch_size = 16
-num_worker = 32
+batch_size = 24
+num_worker = 48
+# batch_size = 21
+# num_worker = 42
 
 ### for single GPU debug
 # batch_size = 2
@@ -63,11 +63,21 @@ model = dict(
 
     Naive_test_mode=Naive_test_mode,
 
-    use_entropy=False,
+    use_entropy=True,
     entropy_weight=1,
     use_contrastive_loss=True,
     contrastive_loss_weight=1,
+    use_contrastive_entropy=True,
+    contrastive_entropy_weight=1,
     match_max_r=0.08,
+    contrastive_temperature=0.2,
+    contrastive_target_temperature=0.1,
+    contrastive_num_prototypes=64,
+    contrastive_mask_size=0.4,
+    contrastive_mask_ratio=0.7,
+    contrastive_mask_prob=1.01,
+    contrastive_mask_jitter=0.01,
+    contrastive_mask_disables_segloss=False,
 
     num_classes=20,
     criteria=[
@@ -134,53 +144,54 @@ data = dict(
         type=dataset_type,
         split="train",
         data_root=data_root,
+        # transform=[
+        #     dict(type="CenterShift", apply_z=True),
+        #     dict(type="Copy", keys_dict={"coord": "origin_coord"}),
+        #     dict(
+        #         type="RandomDropout", dropout_ratio=0.2, dropout_application_ratio=1.0
+        #     ),
+        #     # dict(type="RandomRotateTargetAngle", angle=(1/2, 1, 3/2), center=[0, 0, 0], axis="z", p=0.75),
+        #     dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
+        #     dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="x", p=0.5),
+        #     dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="y", p=0.5),
+        #     dict(type="RandomScale", scale=[0.9, 1.1]),
+        #     # dict(type="RandomShift", shift=[0.2, 0.2, 0.2]),
+        #     dict(type="RandomFlip", p=0.5),
+        #     dict(type="RandomJitter", sigma=0.005, clip=0.02),
+        #     dict(type="ElasticDistortion", distortion_params=[[0.2, 0.4], [0.8, 1.6]]),
+        #     dict(type="ChromaticAutoContrast", p=0.2, blend_factor=None),
+        #     dict(type="ChromaticTranslation", p=0.95, ratio=0.05),
+        #     dict(type="ChromaticJitter", p=0.95, std=0.05),
+        #     # dict(type="HueSaturationTranslation", hue_max=0.2, saturation_max=0.2),
+        #     # dict(type="RandomColorDrop", p=0.2, color_augment=0.0),
+        #     dict(
+        #         type="GridSample",
+        #         grid_size=0.02,
+        #         hash_type="fnv",
+        #         mode="train",
+        #         return_grid_coord=True,
+        #     ),
+        #     dict(type="SphereCrop", point_max=102400, mode="random"),
+        #     dict(type="CenterShift", apply_z=False),
+        #     dict(type="NormalizeColor"),
+        #     # dict(type="ShufflePoint"),
+        #     dict(type="ToTensor"),
+        #     dict(
+        #         type="Collect",
+        #         keys=("coord", "origin_coord", "grid_coord", "segment", "color", "normal", "difference"),
+        #         offset_keys_dict=dict(
+        #             offset="coord", 
+        #         ),
+        #         feat_keys=("coord", "color", "normal"),
+        #     ),
+        # ],
+        # multiview_transform=[
         transform=[
-            dict(type="CenterShift", apply_z=True),
-            dict(type="Copy", keys_dict={"coord": "origin_coord"}),
-            dict(
-                type="RandomDropout", dropout_ratio=0.2, dropout_application_ratio=1.0
-            ),
-            # dict(type="RandomRotateTargetAngle", angle=(1/2, 1, 3/2), center=[0, 0, 0], axis="z", p=0.75),
-            dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
-            dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="x", p=0.5),
-            dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="y", p=0.5),
-            dict(type="RandomScale", scale=[0.9, 1.1]),
-            # dict(type="RandomShift", shift=[0.2, 0.2, 0.2]),
-            dict(type="RandomFlip", p=0.5),
-            dict(type="RandomJitter", sigma=0.005, clip=0.02),
-            dict(type="ElasticDistortion", distortion_params=[[0.2, 0.4], [0.8, 1.6]]),
-            dict(type="ChromaticAutoContrast", p=0.2, blend_factor=None),
-            dict(type="ChromaticTranslation", p=0.95, ratio=0.05),
-            dict(type="ChromaticJitter", p=0.95, std=0.05),
-            # dict(type="HueSaturationTranslation", hue_max=0.2, saturation_max=0.2),
-            # dict(type="RandomColorDrop", p=0.2, color_augment=0.0),
-            dict(
-                type="GridSample",
-                grid_size=0.02,
-                hash_type="fnv",
-                mode="train",
-                return_grid_coord=True,
-            ),
-            dict(type="SphereCrop", point_max=102400, mode="random"),
-            dict(type="CenterShift", apply_z=False),
-            dict(type="NormalizeColor"),
-            # dict(type="ShufflePoint"),
-            dict(type="ToTensor"),
-            dict(
-                type="Collect",
-                keys=("coord", "origin_coord", "grid_coord", "segment", "color", "normal", "difference"),
-                offset_keys_dict=dict(
-                    offset="coord", 
-                ),
-                feat_keys=("coord", "color", "normal"),
-            ),
-        ],
-        multiview_transform=[
             dict(type="GridSample", grid_size=0.02, hash_type="fnv", mode="train"),
             dict(type="Copy", keys_dict={"coord": "origin_coord"}),
             dict(
                 type="MultiViewGenerator",
-                view_keys=("coord", "origin_coord", "color", "normal"),
+                view_keys=("coord", "origin_coord", "color", "normal", "segment"),
                 global_view_num=2,
                 global_view_scale=(0.4, 1.0),
                 local_view_num=2,
@@ -241,6 +252,7 @@ data = dict(
                     "global_coord",
                     "global_color",
                     "global_offset",
+                    "global_segment",
                     # "local_origin_coord",
                     # "local_coord",
                     # "local_color",
@@ -327,7 +339,7 @@ data = dict(
                     type="Collect",
                     keys=("coord", "origin_coord", "grid_coord", "index", "color", "normal", "difference"),
                     offset_keys_dict=dict(
-                        offset="coord", 
+                        offset="coord",
                         origin_offset="origin_coord",
                     ),
                     feat_keys=("coord", "color", "normal"),
