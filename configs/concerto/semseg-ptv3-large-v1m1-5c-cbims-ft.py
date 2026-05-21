@@ -55,7 +55,7 @@ model = dict(
 # scheduler settings
 epoch = 200
 eval_epoch = 100
-optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
+optimizer = dict(type="AdamW", lr=0.0001, weight_decay=0.02)
 scheduler = dict(
     type="OneCycleLR",
     # max_lr=[0.002, 0.0002],
@@ -66,7 +66,7 @@ scheduler = dict(
     div_factor=10.0,
     final_div_factor=1000.0,
 )
-param_dicts = [dict(keyword="block", lr=0.0002)]
+param_dicts = [dict(keyword="block", lr=0.0001)]
 
 # dataset settings
 dataset_type = "S3DISDataset"
@@ -82,7 +82,9 @@ data = dict(
     ],
     train=dict(
         type=dataset_type,
-        split='Part_1',
+        # split='Part_1',
+        # split=('Part_1', 'A-040', 'huarun_13FR_L2', 'map_new', 'NavVis_VLX_2'),
+        split=('Part_1', 'A-040', 'huarun_13FR_L2', 'map_new', 'NavVis_VLX_2', 'fxd2'),
         data_root=data_root,
         transform=[
             dict(type="CenterShift", apply_z=True),
@@ -395,4 +397,4 @@ hooks = [
     dict(type="CheckpointSaver", save_freq=1),
     dict(type="PreciseEvaluator", test_last=False),
 ]
-# scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-5c-cbims-ft -n semseg-ptv3-large-v1m1-5c-cbims-ft-origin-750-2e-4-0.2-detail -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
+# scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-5c-cbims-ft -n semseg-ptv3-large-v1m1-5c-cbims-ft-origin-200-1e-4-0.2-moredata -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
