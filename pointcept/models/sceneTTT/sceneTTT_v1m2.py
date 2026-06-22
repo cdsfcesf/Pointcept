@@ -433,3 +433,7 @@ class sceneTTTV1M2(nn.Module):
                 
         
         return result_dict
+
+'''
+Please read sonata paper `https://arxiv.org/pdf/2503.16429` (and possibly the related work `https://arxiv.org/pdf/2006.09882` mentioned in the paper). Please summarize the sonata pretraining pipeline based on the paper and the code sonata_v1m1_base.py. Which part is cricutla
+'''

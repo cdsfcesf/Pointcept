@@ -14,12 +14,13 @@ while true; do
         # scripts/train.sh -m 1 -g 6 -d sonata -c semseg-sonata-v1m1-0c-scannet-ft -n semseg-sonata-v1m1-0c-scannet-ft-800-4e-4 -r true
         # scripts/train.sh -m 1 -g 8 -d semantic_kitti -c semseg-pt-v3m1-0-base -n semseg-pt-v3m1-0-base-100-2e-3 -r true
         # scripts/train.sh -m 1 -g 4 -d s3dis -c semseg-pt-v3m1-0-base -n semseg-pt-v3m1-0-base-3000-6e-3-0.04 -r true
-        scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-5c-cbims-ft -n semseg-ptv3-large-v1m1-5c-cbims-ft-origin-200-1e-4-0.2-moredata -r true
+        # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-5c-cbims-ft -n semseg-ptv3-large-v1m1-5c-cbims-ft-origin-200-1e-4-0.2-moredata -r true
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6a-multi-ft -n semseg-ptv3-large-v1m1-6a-cbims1600-s3dis200-ft-partialloss-50-1e-4-0.3 -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-ft -n semseg-ptv3-large-v1m1-6b-ppt-ft-100-1e-4-0.3 -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-sonata-ft -n semseg-ptv3-large-v1m1-6b-ppt-sonata-ft-100-1e-4-0.3 -r true -w /home/liyunfei/SceneTTT/exp/sonata/pretrain-sonata-v1m1-0-base.pth
         # scripts/train.sh -m 1 -g 7 -d sceneTTT -c joint-train-sceneTTT-v1m2-scannet -n joint-train-sceneTTT-v1m2-scannet-0.5 -r true
-        # sleep 3600
+        scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
+        sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."
     fi
