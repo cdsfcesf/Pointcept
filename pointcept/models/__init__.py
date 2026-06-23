@@ -28,4 +28,5 @@ from .point_prompt_training import *
 from .sonata import *
 from .concerto import *
 from .sceneTTT import *
+from .TTTKD import *
 from .utonia import *
