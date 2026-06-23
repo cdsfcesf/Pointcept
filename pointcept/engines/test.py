@@ -1692,6 +1692,237 @@ class InsSegTester(TesterBase):
 
 
 @TESTERS.register_module()
+class SemSegTTTKDTester(TesterBase):
+    def _build_scaler(self):
+        if version.parse(torch.__version__) >= version.parse("2.4"):
+            grad_scaler = partial(torch.amp.GradScaler, device="cuda")
+        else:
+            grad_scaler = torch.cuda.amp.GradScaler
+        return grad_scaler() if self.cfg.enable_amp else None
+
+    def _set_ttt_trainable(self):
+        requires_grad = {}
+        for name, param in self.model.named_parameters():
+            requires_grad[name] = param.requires_grad
+            param.requires_grad = ".backbone." in name or name.startswith("backbone.")
+        return requires_grad
+
+    def _restore_trainable(self, requires_grad):
+        for name, param in self.model.named_parameters():
+            if name in requires_grad:
+                param.requires_grad = requires_grad[name]
+
+    @staticmethod
+    def _freeze_bn_stats(module):
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+            module.eval()
+
+    def _to_cuda(self, data_dict):
+        for key in data_dict.keys():
+            if isinstance(data_dict[key], torch.Tensor):
+                data_dict[key] = data_dict[key].cuda(non_blocking=True)
+        return data_dict
+
+    def _inference_fragment(self, fragment_list, n_points):
+        pred = torch.zeros((n_points, self.cfg.data.num_pred_classes)).cuda()
+        self.model.eval()
+        for i in tqdm(range(len(fragment_list))):
+            input_dict = collate_fn(fragment_list[i : i + 1])
+            input_dict = self._to_cuda(input_dict)
+            idx_part = input_dict["index"]
+            with torch.no_grad():
+                output_dict = self.model(input_dict)
+                pred_part = F.softmax(output_dict["seg_logits"], -1)
+                if self.cfg.empty_cache:
+                    torch.cuda.empty_cache()
+                bs = 0
+                for be in input_dict["offset"]:
+                    pred[idx_part[bs:be], :] += pred_part[bs:be]
+                    bs = be
+        return pred
+
+    @staticmethod
+    def collate_fn(batch):
+        return batch
+
+    def test(self):
+        assert self.test_loader.batch_size == 1
+        logger = get_root_logger()
+        logger.info(">>>>>>>>>>>>>>>> Start TTT-KD Evaluation >>>>>>>>>>>>>>>>")
+
+        if not hasattr(self.cfg.data, "num_pred_classes"):
+            self.cfg.data.num_pred_classes = self.cfg.data.num_classes
+
+        batch_time = AverageMeter()
+        intersection_meter = AverageMeter()
+        union_meter = AverageMeter()
+        target_meter = AverageMeter()
+        self.model.eval()
+
+        save_path = os.path.join(self.cfg.save_path, "result")
+        make_dirs(save_path)
+        record = {}
+
+        requires_grad = self._set_ttt_trainable()
+        optimizer_cfg = (
+            self.cfg.ttt_optimizer if hasattr(self.cfg, "ttt_optimizer") else self.cfg.optimizer
+        )
+        param_dicts = (
+            self.cfg.ttt_param_dicts
+            if hasattr(self.cfg, "ttt_param_dicts")
+            else self.cfg.param_dicts
+        )
+        self.optimizer = build_optimizer(optimizer_cfg, self.model, param_dicts)
+        self.scaler = self._build_scaler()
+        model_initial_state = copy.deepcopy(self.model.state_dict())
+        optimizer_initial_state = copy.deepcopy(self.optimizer.state_dict())
+        scaler_initial_state = (
+            copy.deepcopy(self.scaler.state_dict()) if self.scaler is not None else None
+        )
+
+        if version.parse(torch.__version__) >= version.parse("2.4"):
+            auto_cast = partial(torch.amp.autocast, device_type="cuda")
+        else:
+            auto_cast = torch.cuda.amp.autocast
+
+        for idx, data_dict in enumerate(self.test_loader):
+            end = time.time()
+            data_dict = data_dict[0]
+            fragment_list = data_dict.pop("fragment_list")
+            segment = data_dict.pop("segment")
+            data_name = data_dict.pop("name")
+            pred_save_path = os.path.join(save_path, "{}_pred.npy".format(data_name))
+
+            if os.path.isfile(pred_save_path):
+                logger.info(
+                    "{}/{}: {}, loaded pred and label.".format(
+                        idx + 1, len(self.test_loader), data_name
+                    )
+                )
+                pred = np.load(pred_save_path)
+                if "origin_segment" in data_dict.keys():
+                    segment = data_dict["origin_segment"]
+            else:
+                assert "scene_dict" in data_dict, "SemSegTTTKDTester requires scene_dict"
+                scene_dict = self._to_cuda(data_dict.pop("scene_dict"))
+
+                self.model.eval()
+                self.model.apply(self._freeze_bn_stats)
+                for i in range(self.cfg.TTT_step):
+                    with auto_cast(
+                        enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
+                    ):
+                        output_dict = self.model(scene_dict, mode="ttt")
+                        loss = output_dict["kd_loss"]
+
+                    self.optimizer.zero_grad()
+                    if self.cfg.enable_amp:
+                        self.scaler.scale(loss).backward()
+                        self.scaler.unscale_(self.optimizer)
+                        if self.cfg.clip_grad is not None:
+                            torch.nn.utils.clip_grad_norm_(
+                                self.model.parameters(), self.cfg.clip_grad
+                            )
+                        self.scaler.step(self.optimizer)
+                        self.scaler.update()
+                    else:
+                        loss.backward()
+                        if self.cfg.clip_grad is not None:
+                            torch.nn.utils.clip_grad_norm_(
+                                self.model.parameters(), self.cfg.clip_grad
+                            )
+                        self.optimizer.step()
+
+                    if self.cfg.empty_cache:
+                        torch.cuda.empty_cache()
+
+                pred_tensor = self._inference_fragment(fragment_list, segment.size)
+                pred = pred_tensor.max(1)[1].data.cpu().numpy()
+                if "origin_segment" in data_dict.keys():
+                    assert "inverse" in data_dict.keys()
+                    pred = pred[data_dict["inverse"]]
+                    segment = data_dict["origin_segment"]
+                np.save(pred_save_path, pred)
+
+                self.optimizer.load_state_dict(optimizer_initial_state)
+                if self.scaler is not None and scaler_initial_state is not None:
+                    self.scaler.load_state_dict(scaler_initial_state)
+                self.model.load_state_dict(model_initial_state)
+
+            intersection, union, target = intersection_and_union(
+                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+            )
+            intersection_meter.update(intersection)
+            union_meter.update(union)
+            target_meter.update(target)
+            record[data_name] = dict(
+                intersection=intersection, union=union, target=target
+            )
+
+            mask = union != 0
+            iou_class = intersection / (union + 1e-10)
+            iou = np.mean(iou_class[mask])
+            acc = sum(intersection) / (sum(target) + 1e-10)
+            m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
+            m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
+
+            batch_time.update(time.time() - end)
+            logger.info(
+                "TTT-KD: {} [{}/{}]-{} "
+                "Batch {batch_time.val:.3f} ({batch_time.avg:.3f}) "
+                "Accuracy {acc:.4f} ({m_acc:.4f}) "
+                "mIoU {iou:.4f} ({m_iou:.4f})".format(
+                    data_name,
+                    idx + 1,
+                    len(self.test_loader),
+                    segment.size,
+                    batch_time=batch_time,
+                    acc=acc,
+                    m_acc=m_acc,
+                    iou=iou,
+                    m_iou=m_iou,
+                )
+            )
+
+        logger.info("Syncing ...")
+        comm.synchronize()
+        record_sync = comm.gather(record, dst=0)
+        self._restore_trainable(requires_grad)
+
+        if comm.is_main_process():
+            record = {}
+            for _ in range(len(record_sync)):
+                r = record_sync.pop()
+                record.update(r)
+                del r
+            intersection = np.sum(
+                [meters["intersection"] for _, meters in record.items()], axis=0
+            )
+            union = np.sum([meters["union"] for _, meters in record.items()], axis=0)
+            target = np.sum([meters["target"] for _, meters in record.items()], axis=0)
+            iou_class = intersection / (union + 1e-10)
+            accuracy_class = intersection / (target + 1e-10)
+            mIoU = np.mean(iou_class)
+            mAcc = np.mean(accuracy_class)
+            allAcc = sum(intersection) / (sum(target) + 1e-10)
+            logger.info(
+                "Val result: mIoU/mAcc/allAcc {:.4f}/{:.4f}/{:.4f}".format(
+                    mIoU, mAcc, allAcc
+                )
+            )
+            for i in range(self.cfg.data.num_classes):
+                logger.info(
+                    "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
+                        idx=i,
+                        name=self.cfg.data.names[i],
+                        iou=iou_class[i],
+                        accuracy=accuracy_class[i],
+                    )
+                )
+            logger.info("<<<<<<<<<<<<<<<<< End TTT-KD Evaluation <<<<<<<<<<<<<<<<<")
+
+
+@TESTERS.register_module()
 class SemSegTrainingTester(TesterBase):
     def test(self):
         assert self.test_loader.batch_size == 1

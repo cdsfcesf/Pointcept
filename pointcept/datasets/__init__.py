@@ -12,6 +12,7 @@ from .s3dis import S3DISDataset
 from .scannet import (
     ScanNetDataset,
     ScanNet200Dataset,
+    ScanNetImagePointDataset,
 )
 from .scannetpp import ScanNetPPDataset
 from .scannet_pair import ScanNetPairDataset

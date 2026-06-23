@@ -6,6 +6,7 @@ Please cite our work if the code is helpful to you.
 """
 
 from pointcept.utils.registry import Registry
+import time
 
 LOSSES = Registry("losses")
 
@@ -23,7 +24,9 @@ class Criteria(object):
             return pred
         loss = 0
         for c in self.criteria:
+            # start_time = time.time()
             loss += c(pred, target)
+            # print(f'  - loss: {time.time() - start_time:.4f} s')
         return loss
 
 

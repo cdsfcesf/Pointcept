@@ -16,7 +16,8 @@ from collections.abc import Sequence
 from pointcept.utils.logger import get_root_logger
 from pointcept.utils.cache import shared_dict
 from .builder import DATASETS
-from .defaults import DefaultDataset
+from PIL import Image
+from .defaults import DefaultDataset, DefaultImagePointDataset
 from .transform import Compose, TRANSFORMS
 from .preprocessing.scannet.meta_data.scannet200_constants import (
     VALID_CLASS_IDS_20,
@@ -116,3 +117,111 @@ class ScanNet200Dataset(ScanNetDataset):
         "instance",
     ]
     class2id = np.array(VALID_CLASS_IDS_200)
+
+
+@DATASETS.register_module()
+class ScanNetImagePointDataset(DefaultImagePointDataset):
+    PC_VALID_ASSETS = [
+        "coord",
+        "color",
+        "normal",
+        "superpoint",
+        "pose",
+        "segment20",
+        "instance",
+        "strength",
+    ]
+
+    def __init__(self, **kwargs):
+        super(ScanNetImagePointDataset, self).__init__(**kwargs)
+
+    def get_data(self, idx):
+        data_dict = {}
+        name = self.get_data_name(idx)
+        split = self.get_split_name(idx)
+        data_dict["name"] = name
+        data_dict["split"] = split
+        data_path = self.data_list[name]
+
+        pointclouds_path = data_path["pointclouds"]
+        assets = os.listdir(pointclouds_path)
+        for asset in assets:
+            if not asset.endswith(".npy"):
+                continue
+            if asset[:-4] not in self.PC_VALID_ASSETS:
+                continue
+            data_dict[asset[:-4]] = np.load(os.path.join(pointclouds_path, asset))
+        if self.if_img:
+            imgs_path = data_path["images"]
+            imgs = [Image.open(asset) for asset in imgs_path]
+            if len(imgs) > 0:
+                img_width, img_height = imgs[0].size
+                div_w = img_width // self.patch_w
+                div_h = img_height // self.patch_h
+                div_min = max(min(div_w, div_h), 1)
+                crop_img_width = div_min * self.patch_w
+                crop_img_height = div_min * self.patch_h
+                left = int((img_width - crop_img_width) / 2)
+                top = int((img_height - crop_img_height) / 2)
+                right = int((img_width + crop_img_width) / 2)
+                bottom = int((img_height + crop_img_height) / 2)
+                imgs = [img.crop((left, top, right, bottom)) for img in imgs]
+                imgs = [self.transform_img(img) for img in imgs]
+                imgs_list = torch.stack(imgs)
+                data_dict["images"] = imgs_list.float()
+            else:
+                data_dict["images"] = torch.empty(
+                    (
+                        0,
+                        3,
+                        self.patch_h * self.patch_size,
+                        self.patch_w * self.patch_size,
+                    )
+                )
+            data_dict["img_num"] = np.array(
+                [data_dict["images"].shape[0]], dtype=np.int32
+            )
+
+            correspondences_path = data_path["correspondences"]
+            correspondence_infos = np.ones(
+                (data_dict["coord"].shape[0], len(correspondences_path), 2),
+                dtype=np.float32,
+            ) * (-1)
+            for asset_id, asset in enumerate(correspondences_path):
+                correspondence_info = np.load(asset).astype(np.float32)
+                if np.array_equal(correspondence_info, -np.ones((1, 3))):
+                    continue
+                correspondence_info = self.resize_correspondence_info(
+                    correspondence_info,
+                    (self.patch_h * self.patch_size, self.patch_w * self.patch_size),
+                    (img_height, img_width),
+                    (left, top, right, bottom),
+                    self.patch_size,
+                )
+                correspondence_infos[
+                    correspondence_info[:, -1].astype(np.int32), asset_id, :
+                ] = correspondence_info[:, :-1]
+            data_dict["correspondence"] = correspondence_infos  # .reshape(-1, 2)
+
+        data_dict["coord"] = data_dict["coord"].astype(np.float32)
+        data_dict["color"] = data_dict["color"].astype(np.float32)
+        data_dict["normal"] = data_dict["normal"].astype(np.float32)
+
+        if "segment20" in data_dict.keys():
+            data_dict["segment"] = data_dict.pop("segment20").reshape([-1]).astype(np.int32)
+        elif "segment" in data_dict.keys():
+            data_dict["segment"] = data_dict["segment"].reshape([-1]).astype(np.int32)
+        elif "segment200" in data_dict.keys():
+            data_dict["segment"] = data_dict.pop("segment200").reshape([-1]).astype(np.int32)
+        else:
+            data_dict["segment"] = (
+                np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
+            )
+
+        if "instance" in data_dict.keys():
+            data_dict["instance"] = data_dict["instance"].reshape([-1]).astype(np.int32)
+        else:
+            data_dict["instance"] = (
+                np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
+            )
+        return data_dict

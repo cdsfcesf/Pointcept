@@ -76,7 +76,7 @@ class DefaultDataset(Dataset):
             )
             self.post_transform = Compose(self.test_cfg.post_transform)
             self.aug_transform = [Compose(aug) for aug in self.test_cfg.aug_transform]
-            if 'scene_transform' in self.test_cfg:
+            if "scene_transform" in self.test_cfg:
                 self.scene_transform = Compose(self.test_cfg.scene_transform)
 
         self.data_list = self.get_data_list()
@@ -272,6 +272,8 @@ class DefaultImagePointDataset(Dataset):
             )
             self.post_transform = Compose(self.test_cfg.post_transform)
             self.aug_transform = [Compose(aug) for aug in self.test_cfg.aug_transform]
+            if "scene_transform" in self.test_cfg:
+                self.scene_transform = Compose(self.test_cfg.scene_transform)
 
         self.data_list, self.split_list = self.get_data_list()
         if isinstance(self.data_list, dict):
@@ -459,11 +461,15 @@ class DefaultImagePointDataset(Dataset):
         # load data
         data_dict = self.get_data(idx)
         data_dict = self.transform(data_dict)
-        result_dict = dict(segment=data_dict.pop("segment"), name=data_dict.pop("name"))
+        result_dict = dict(segment=data_dict["segment"], name=data_dict.pop("name"))
         if "origin_segment" in data_dict:
             assert "inverse" in data_dict
             result_dict["origin_segment"] = data_dict.pop("origin_segment")
             result_dict["inverse"] = data_dict.pop("inverse")
+
+        if "scene_transform" in self.test_cfg:
+            scene_dict = self.scene_transform(deepcopy(data_dict))
+            result_dict["scene_dict"] = scene_dict
 
         data_dict_list = []
         for aug in self.aug_transform:
