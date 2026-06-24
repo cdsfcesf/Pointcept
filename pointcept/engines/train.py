@@ -16,6 +16,7 @@ from packaging import version
 from functools import partial
 from pathlib import Path
 import itertools
+import time
 
 if sys.version_info >= (3, 10):
     from collections.abc import Iterator
@@ -168,23 +169,35 @@ class Trainer(TrainerBase):
                 self.model.train()
                 self.data_iterator = enumerate(self.train_loader)
                 self.before_epoch()
+                start_time = time.time()
                 # => run_epoch
                 for (
                     self.comm_info["iter"],
                     self.comm_info["input_dict"],
                 ) in self.data_iterator:
+                    torch.cuda.synchronize()
+                    print(f'Load data time: {time.time() - start_time:.4f} s')
+                    start_time = time.time()
+
                     # => before_step
                     self.before_step()
                     # => run_step
                     self.run_step()
                     # => after_step
                     self.after_step()
+
+                    torch.cuda.synchronize()
+                    print(f'Single step time: {time.time() - start_time:.4f} s')
+                    start_time = time.time()
                 # => after epoch
                 self.after_epoch()
             # => after train
             self.after_train()
 
     def run_step(self):
+        torch.cuda.synchronize()
+        start_time = time.time()
+
         if version.parse(torch.__version__) >= version.parse("2.4"):
             auto_cast = partial(torch.amp.autocast, device_type="cuda")
         else:
@@ -200,6 +213,9 @@ class Trainer(TrainerBase):
         if self._gradient_accumulation_counter == 0:
             self.optimizer.zero_grad()
 
+        torch.cuda.synchronize()
+        print(f'run_step() 1 pre: {time.time() - start_time:.4f} s')
+
         # Forward pass
         with auto_cast(
             enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
@@ -209,12 +225,17 @@ class Trainer(TrainerBase):
                 output_dict["loss"] / self.cfg.gradient_accumulation_steps
             )  # scale loss
 
+        print(f'run_step() 2 forward: {time.time() - start_time:.4f} s')
+
         # Backward pass
         if self.cfg.enable_amp:
             self.scaler.scale(loss).backward()
         else:
             loss.backward()
         self._gradient_accumulation_counter += 1
+
+        torch.cuda.synchronize()
+        print(f'run_step() 3 backward: {time.time() - start_time:.4f} s')
 
         # Perform optimizer step only when enough gradients have accumulated
         if self._gradient_accumulation_counter >= self.cfg.gradient_accumulation_steps:
@@ -246,6 +267,9 @@ class Trainer(TrainerBase):
         if self.cfg.empty_cache:
             torch.cuda.empty_cache()
         self.comm_info["model_output_dict"] = output_dict
+
+        torch.cuda.synchronize()
+        print(f'run_step() end: {time.time() - start_time:.4f} s')
 
     def after_epoch(self):
         for h in self.hooks:

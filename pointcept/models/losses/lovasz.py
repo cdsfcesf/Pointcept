@@ -11,6 +11,7 @@ from itertools import filterfalse
 import torch
 import torch.nn.functional as F
 from torch.nn.modules.loss import _Loss
+import time
 
 from .builder import LOSSES
 
@@ -107,8 +108,10 @@ def _lovasz_softmax(
             for prob, lab in zip(probas, labels)
         )
     else:
+        # flatten = _flatten_probas(probas, labels, ignore)
         loss = _lovasz_softmax_flat(
             *_flatten_probas(probas, labels, ignore),
+            # *flatten,
             classes=classes,
             class_seen=class_seen
         )
@@ -166,6 +169,9 @@ def _lovasz_softmax_flat(probas, labels, classes="present", class_seen=None):
 
 def _flatten_probas(probas, labels, ignore=None):
     """Flattens predictions in the batch"""
+    # torch.cuda.synchronize()
+    # start_time = time.time()
+    # print(f'       - 1: {time.time() - start_time:.4f} s')
     if probas.dim() == 3:
         # assumes output of a sigmoid layer
         B, H, W = probas.size()

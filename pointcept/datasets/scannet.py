@@ -23,6 +23,7 @@ from .preprocessing.scannet.meta_data.scannet200_constants import (
     VALID_CLASS_IDS_20,
     VALID_CLASS_IDS_200,
 )
+import time
 
 
 @DATASETS.register_module()
@@ -136,6 +137,9 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
         super(ScanNetImagePointDataset, self).__init__(**kwargs)
 
     def get_data(self, idx):
+        # torch.cuda.synchronize()
+        # start_time = time.time()
+
         data_dict = {}
         name = self.get_data_name(idx)
         split = self.get_split_name(idx)
@@ -151,6 +155,8 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
             if asset[:-4] not in self.PC_VALID_ASSETS:
                 continue
             data_dict[asset[:-4]] = np.load(os.path.join(pointclouds_path, asset))
+        # torch.cuda.synchronize()
+        # print(f'get_data() 1: {time.time() - start_time:.4f} s')
         if self.if_img:
             imgs_path = data_path["images"]
             imgs = [Image.open(asset) for asset in imgs_path]
@@ -181,6 +187,7 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
             data_dict["img_num"] = np.array(
                 [data_dict["images"].shape[0]], dtype=np.int32
             )
+            # print(f'get_data() 2: {time.time() - start_time:.4f} s')
 
             correspondences_path = data_path["correspondences"]
             correspondence_infos = np.ones(
@@ -203,6 +210,9 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
                 ] = correspondence_info[:, :-1]
             data_dict["correspondence"] = correspondence_infos  # .reshape(-1, 2)
 
+        # torch.cuda.synchronize()
+        # print(f'get_data() 3: {time.time() - start_time:.4f} s')
+
         data_dict["coord"] = data_dict["coord"].astype(np.float32)
         data_dict["color"] = data_dict["color"].astype(np.float32)
         data_dict["normal"] = data_dict["normal"].astype(np.float32)
@@ -224,4 +234,6 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
             data_dict["instance"] = (
                 np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
             )
+        # torch.cuda.synchronize()
+        # print(f'get_data() end: {time.time() - start_time:.4f} s')
         return data_dict
