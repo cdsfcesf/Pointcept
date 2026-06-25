@@ -137,7 +137,6 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
         super(ScanNetImagePointDataset, self).__init__(**kwargs)
 
     def get_data(self, idx):
-        # torch.cuda.synchronize()
         # start_time = time.time()
 
         data_dict = {}
@@ -155,7 +154,6 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
             if asset[:-4] not in self.PC_VALID_ASSETS:
                 continue
             data_dict[asset[:-4]] = np.load(os.path.join(pointclouds_path, asset))
-        # torch.cuda.synchronize()
         # print(f'get_data() 1: {time.time() - start_time:.4f} s')
         if self.if_img:
             imgs_path = data_path["images"]
@@ -210,7 +208,6 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
                 ] = correspondence_info[:, :-1]
             data_dict["correspondence"] = correspondence_infos  # .reshape(-1, 2)
 
-        # torch.cuda.synchronize()
         # print(f'get_data() 3: {time.time() - start_time:.4f} s')
 
         data_dict["coord"] = data_dict["coord"].astype(np.float32)
@@ -234,6 +231,121 @@ class ScanNetImagePointDataset(DefaultImagePointDataset):
             data_dict["instance"] = (
                 np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
             )
-        # torch.cuda.synchronize()
         # print(f'get_data() end: {time.time() - start_time:.4f} s')
+        return data_dict
+
+
+@DATASETS.register_module()
+class ScanNetPreprocessedImagePointDataset(ScanNetImagePointDataset):
+    def __init__(
+        self,
+        preprocessed_root="data/concerto_scannet/images_preprocessed",
+        image_feature_dim=1024,
+        **kwargs,
+    ):
+        self.preprocessed_root = preprocessed_root
+        self.image_feature_dim = image_feature_dim
+        super().__init__(**kwargs)
+
+    def get_preprocessed_path(self, asset_path, subdir):
+        parts = asset_path.replace("\\", "/").split("/")
+        image_idx = parts.index("images")
+        split, scene = parts[image_idx + 1], parts[image_idx + 2]
+        stem = os.path.splitext(parts[-1])[0]
+        return os.path.join(
+            self.preprocessed_root, split, scene, subdir, f"{stem}.npy"
+        )
+
+    def get_data(self, idx):
+        start_time = time.time()
+        data_dict = {}
+        name = self.get_data_name(idx)
+        split = self.get_split_name(idx)
+        data_dict["name"] = name
+        data_dict["split"] = split
+        data_path = self.data_list[name]
+
+        pointclouds_path = data_path["pointclouds"]
+        assets = os.listdir(pointclouds_path)
+        for asset in assets:
+            if not asset.endswith(".npy"):
+                continue
+            if asset[:-4] not in self.PC_VALID_ASSETS:
+                continue
+            data_dict[asset[:-4]] = np.load(os.path.join(pointclouds_path, asset))
+
+        # print(f'get_data() 1: {time.time() - start_time:.4f} s')
+        time_1 = time.time() - start_time
+        if self.if_img:
+            image_paths = data_path["images"]
+            correspondence_paths = data_path["correspondences"]
+            feature_list = []
+            valid_corr_paths = []
+            for image_path, corr_path in zip(image_paths, correspondence_paths):
+                feature_path = self.get_preprocessed_path(image_path, "feature2d")
+                preprocessed_corr_path = self.get_preprocessed_path(
+                    corr_path, "correspondence"
+                )
+                if not os.path.isfile(feature_path):
+                    raise FileNotFoundError(
+                        f"Preprocessed 2D feature not found: {feature_path}"
+                    )
+                if not os.path.isfile(preprocessed_corr_path):
+                    raise FileNotFoundError(
+                        f"Preprocessed correspondence not found: {preprocessed_corr_path}"
+                    )
+                feature_list.append(torch.from_numpy(np.load(feature_path)))
+                valid_corr_paths.append(preprocessed_corr_path)
+
+            if len(feature_list) > 0:
+                data_dict["feature2d"] = torch.stack(feature_list, dim=0)
+            else:
+                data_dict["feature2d"] = torch.empty(
+                    (0, self.patch_h * self.patch_w, self.image_feature_dim),
+                    dtype=torch.float16,
+                )
+            data_dict["img_num"] = np.array(
+                [data_dict["feature2d"].shape[0]], dtype=np.int32
+            )
+
+            # print(f'get_data() 2: {time.time() - start_time:.4f} s')
+            time_2 = time.time() - start_time
+            correspondence_infos = np.ones(
+                (data_dict["coord"].shape[0], len(valid_corr_paths), 2),
+                dtype=np.float32,
+            ) * (-1)
+            for asset_id, asset in enumerate(valid_corr_paths):
+                correspondence_info = np.load(asset).astype(np.float32)
+                if np.array_equal(correspondence_info, -np.ones((1, 3))):
+                    continue
+                correspondence_infos[
+                    correspondence_info[:, -1].astype(np.int32), asset_id, :
+                ] = correspondence_info[:, :-1]
+            data_dict["correspondence"] = correspondence_infos
+
+        # print(f'get_data() 3: {time.time() - start_time:.4f} s')
+        time_3 = time.time() - start_time
+
+        data_dict["coord"] = data_dict["coord"].astype(np.float32)
+        data_dict["color"] = data_dict["color"].astype(np.float32)
+        data_dict["normal"] = data_dict["normal"].astype(np.float32)
+
+        if "segment20" in data_dict.keys():
+            data_dict["segment"] = data_dict.pop("segment20").reshape([-1]).astype(np.int32)
+        elif "segment" in data_dict.keys():
+            data_dict["segment"] = data_dict["segment"].reshape([-1]).astype(np.int32)
+        elif "segment200" in data_dict.keys():
+            data_dict["segment"] = data_dict.pop("segment200").reshape([-1]).astype(np.int32)
+        else:
+            data_dict["segment"] = (
+                np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
+            )
+
+        if "instance" in data_dict.keys():
+            data_dict["instance"] = data_dict["instance"].reshape([-1]).astype(np.int32)
+        else:
+            data_dict["instance"] = (
+                np.ones(data_dict["coord"].shape[0], dtype=np.int32) * -1
+            )
+        # print(f'get_data() done: {time.time() - start_time:.4f} s ({time_1:.3f}, {time_2 - time_1:.3f}, {time_3 - time_2:.3f}, {time.time() - time_3 - start_time:.3f})')
         return data_dict

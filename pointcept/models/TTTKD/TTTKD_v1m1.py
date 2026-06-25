@@ -34,6 +34,7 @@ class TTTKDV1M1(nn.Module):
         patch_h=37,
         patch_w=37,
         enc2d_cos_shift=False,
+        use_preprocessed_feature2d=False,
         naive_test_mode=False,
         freeze_backbone=False,
         freeze_seghead=False,
@@ -54,6 +55,7 @@ class TTTKDV1M1(nn.Module):
         self.patch_h = patch_h
         self.patch_w = patch_w
         self.enc2d_cos_shift = enc2d_cos_shift
+        self.use_preprocessed_feature2d = use_preprocessed_feature2d
 
         self.seg_head = (
             nn.Linear(backbone_out_channels, num_classes)
@@ -66,11 +68,14 @@ class TTTKDV1M1(nn.Module):
                 nn.GELU(),
                 nn.Linear(kd_hidden_channels, image_feature_dim),
             )
-            self.enc2d_model = AutoModel.from_pretrained(
-                image_weight_path, trust_remote_code=True
-            )
-            self.enc2d_model.eval()
-            self.enc2d_model.requires_grad_(False)
+            if not self.use_preprocessed_feature2d:
+                self.enc2d_model = AutoModel.from_pretrained(
+                    image_weight_path, trust_remote_code=True
+                )
+                self.enc2d_model.eval()
+                self.enc2d_model.requires_grad_(False)
+            else:
+                self.enc2d_model = None
         else:
             self.kd_head = None
             self.enc2d_model = None
@@ -124,18 +129,24 @@ class TTTKDV1M1(nn.Module):
 
     def kd_loss(self, feat, data_dict):
         if self.naive_test_mode:
-            return self.kd_head(feat).sum() * 0.0
+            return feat.sum() * 0.0
         if (
-            "images" not in data_dict
+            "feature2d" not in data_dict
+            and "images" not in data_dict
             or "correspondence" not in data_dict
             or "img_num" not in data_dict
         ):
             return self.kd_head(feat).sum() * 0.0
 
-        images = data_dict["images"]
         correspondence = data_dict["correspondence"]
         img_num = data_dict["img_num"].long().view(-1)
-        if images.numel() == 0 or correspondence.numel() == 0 or img_num.sum() == 0:
+        feature2d = data_dict.get("feature2d", None)
+        images = data_dict.get("images", None)
+        no_2d_input = (
+            (feature2d is None or feature2d.numel() == 0)
+            and (images is None or images.numel() == 0)
+        )
+        if no_2d_input or correspondence.numel() == 0 or img_num.sum() == 0:
             return self.kd_head(feat).sum() * 0.0
 
         valid = torch.any(correspondence != -1, dim=-1)
@@ -178,14 +189,16 @@ class TTTKDV1M1(nn.Module):
         if point_index.numel() == 0:
             return self.kd_head(feat).sum() * 0.0
 
-        with torch.no_grad():
-            feature2d = self.enc2d_forward(images)
-            feature2d = feature2d.contiguous().view(-1, feature2d.shape[-1])
+        if feature2d is None:
+            with torch.no_grad():
+                feature2d = self.enc2d_forward(images)
+        feature2d = feature2d.contiguous().view(-1, feature2d.shape[-1])
 
         image_index = img_offset[batch_index] + view_index
         feature_index = image_index * self.patch_h * self.patch_w + row * self.patch_w + col
         feature2d_pair = feature2d[feature_index]
         feature3d_pair = self.kd_head(feat[point_index])
+        feature2d_pair = feature2d_pair.to(feature3d_pair.dtype)
 
         if self.enc2d_cos_shift:
             feature2d_pair = feature2d_pair - feature2d_pair.mean(dim=-1, keepdim=True)
@@ -199,16 +212,17 @@ class TTTKDV1M1(nn.Module):
         return (1 - F.cosine_similarity(feature3d_pair, feature2d_pair, dim=-1)).mean()
 
     def forward(self, data_dict, mode=None, alternate_segment=None):
+        # torch.cuda.synchronize()
         # start_time = time.time()
         feat = self.extract_backbone_feat(data_dict)
         seg_logits = self.seg_head(feat)
-        # print(f'extract_feat: {time.time() - start_time:.4f} s')
-        # start_time = time.time()
+        # torch.cuda.synchronize()
+        # time_1 = time.time() - start_time
 
         kd_loss = self.kd_loss(feat, data_dict)
         # print('kd_loss:', kd_loss, flush=True)
-        # print(f'kd_loss: {time.time() - start_time:.4f} s')
-        # start_time = time.time()
+        # torch.cuda.synchronize()
+        # time_2 = time.time() - start_time
 
         seg_loss = None
         # print(f' - seg_loss1: {time.time() - start_time:.4f} s')
@@ -220,8 +234,8 @@ class TTTKDV1M1(nn.Module):
         else:
             seg_loss = torch.tensor(0.0, device=feat.device)
 
-        # print(f'seg_loss: {time.time() - start_time:.4f} s')
-        # start_time = time.time()
+        # torch.cuda.synchronize()
+        # time_3 = time.time() - start_time
 
         if self.training:
             if self.naive_test_mode:
@@ -241,11 +255,24 @@ class TTTKDV1M1(nn.Module):
         # result_dict only accepts scalars during training
         if not self.training:
             result_dict["seg_logits"] = seg_logits
-        # print(f'loss_dict: {time.time() - start_time:.4f} s')
+        # torch.cuda.synchronize()
+        # time_4 = time.time() - start_time
+        # print(f'forward(): {time_4:.4f} s ({time_1:.3f}, {time_2 - time_1:.3f}, {time_3 - time_2:.3f}, {time_4 - time_3:.3f})')
         return result_dict
 
 '''
 TODO:
-1. Reorder the dataset to increase the max number of images per scene to 50 (current = 4) and interval 100 (current = 75).
-2. Preprocess image features.
+2. Preprocess image features (and loading speed) to reduce GPU memory (to use batch_size = 3).
+
+Please optimize the code. There are two bottlenecks:
+1. ScanNetImagePointDataset in `pointcept/datasets/scannet.py`. `get_data()` takes ~6s to load the point cloud and 50 images. Processing images and resize correspondence are time-consuming.
+2. `kd_loss()` in TTTKDV1M1. We call end2d_forward() every time, consuming GPU memory.
+Please write a short script in `tools/` folder to preprocess something to speed it up. This is a rough plan:
+1. In this script, preprocess the 2D features of the images, and save them in npy files.
+   1.1 Load and preprocess 2D images and correspondence in this script. You can try to directly use the dataset.
+   1.2 Specify parameters like `patch_h, crop_h` in the script so that they are consistent with training pipeline.
+   1.3 Do the time-consuming work mentioned above in get_data() in this script, so that we do not do them again during training.
+2. Save 2D features and correspondences in `data/concerto_scannet/images_preprocessed`, with similiar formats.
+3. Create another dataset to load the preprocessed data. Note that you don't need to load images with PIL in this dataset.
+4. Modify TTTKDV1M1 so that it directly use loaded feature2d if provided.
 '''

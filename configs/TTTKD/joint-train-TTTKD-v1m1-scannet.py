@@ -5,11 +5,11 @@ seed = 2025
 
 # batch_size = 24
 # num_worker = 48
-batch_size = 2
-num_worker = 4
+batch_size = 14
+num_worker = 28
 # batch_size = 3
 # num_worker = 6
-epoch = 500
+epoch = 600
 eval_epoch = 100
 clip_grad = 3.0
 sync_bn = False
@@ -78,10 +78,11 @@ model = dict(
     kd_hidden_channels=256,
     kd_loss_weight=1.0,
     seg_loss_weight=1.0,
-    kd_pair_budget=16384,
+    kd_pair_budget=4096,
     patch_h=patch_h,
     patch_w=patch_w,
     enc2d_cos_shift=False,
+    use_preprocessed_feature2d=True,
     naive_test_mode=naive_test_mode,
 )
 
@@ -97,9 +98,9 @@ scheduler = dict(
 )
 param_dicts = [dict(keyword="block", lr=0.0006)]
 
-# dataset_type = "DefaultImagePointDataset"
-dataset_type = "ScanNetImagePointDataset"
+dataset_type = "ScanNetPreprocessedImagePointDataset"
 data_root = "data/concerto_scannet"
+preprocessed_root = "data/concerto_scannet/images_preprocessed"
 
 data = dict(
     num_classes=20,
@@ -131,6 +132,8 @@ data = dict(
         type=dataset_type,
         split="train",
         data_root=data_root,
+        preprocessed_root=preprocessed_root,
+        image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
         patch_size=patch_size,
@@ -147,21 +150,6 @@ data = dict(
                         "correspondence",
                     )
                 },
-            ),
-            dict(
-                type="ImgAugmentation",
-                crop_h=crop_h,
-                crop_w=crop_w,
-                patch_h=patch_h,
-                patch_w=patch_w,
-                patch_size=patch_size,
-                imgtransforms=[
-                    dict(
-                        type="Imgnormalize",
-                        mean=IMAGENET_DEFAULT_MEAN,
-                        std=IMAGENET_DEFAULT_STD,
-                    )
-                ],
             ),
             dict(type="CenterShift", apply_z=True),
             dict(
@@ -194,7 +182,7 @@ data = dict(
                     "coord",
                     "grid_coord",
                     "segment",
-                    "images",
+                    "feature2d",
                     "img_num",
                     "correspondence",
                 ),
@@ -208,6 +196,8 @@ data = dict(
         type=dataset_type,
         split="val",
         data_root=data_root,
+        preprocessed_root=preprocessed_root,
+        image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
         patch_size=patch_size,
@@ -224,21 +214,6 @@ data = dict(
                         "correspondence",
                     )
                 },
-            ),
-            dict(
-                type="ImgAugmentation",
-                crop_h=crop_h,
-                crop_w=crop_w,
-                patch_h=patch_h,
-                patch_w=patch_w,
-                patch_size=patch_size,
-                imgtransforms=[
-                    dict(
-                        type="Imgnormalize",
-                        mean=IMAGENET_DEFAULT_MEAN,
-                        std=IMAGENET_DEFAULT_STD,
-                    )
-                ],
             ),
             dict(type="CenterShift", apply_z=True),
             dict(
@@ -257,7 +232,7 @@ data = dict(
                     "coord",
                     "grid_coord",
                     "segment",
-                    "images",
+                    "feature2d",
                     "img_num",
                     "correspondence",
                 ),
@@ -271,6 +246,8 @@ data = dict(
         type=dataset_type,
         split="val",
         data_root=data_root,
+        preprocessed_root=preprocessed_root,
+        image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
         patch_size=patch_size,
@@ -287,21 +264,6 @@ data = dict(
                         "correspondence",
                     )
                 },
-            ),
-            dict(
-                type="ImgAugmentation",
-                crop_h=crop_h,
-                crop_w=crop_w,
-                patch_h=patch_h,
-                patch_w=patch_w,
-                patch_size=patch_size,
-                imgtransforms=[
-                    dict(
-                        type="Imgnormalize",
-                        mean=IMAGENET_DEFAULT_MEAN,
-                        std=IMAGENET_DEFAULT_STD,
-                    )
-                ],
             ),
             dict(type="CenterShift", apply_z=True),
             dict(type="NormalizeColor"),
@@ -333,7 +295,7 @@ data = dict(
                         "coord",
                         "grid_coord",
                         "segment",
-                        "images",
+                        "feature2d",
                         "img_num",
                         "correspondence",
                     ),
