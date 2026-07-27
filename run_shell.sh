@@ -19,7 +19,10 @@ while true; do
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-ft -n semseg-ptv3-large-v1m1-6b-ppt-ft-100-1e-4-0.3 -r true -w /home/liyunfei/Pointcept/exp/concerto/concerto_large_origin.pth
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-sonata-ft -n semseg-ptv3-large-v1m1-6b-ppt-sonata-ft-100-1e-4-0.3 -r true -w /home/liyunfei/SceneTTT/exp/sonata/pretrain-sonata-v1m1-0-base.pth
         # scripts/train.sh -m 1 -g 7 -d sceneTTT -c joint-train-sceneTTT-v1m2-scannet -n joint-train-sceneTTT-v1m2-scannet-0.5 -r true
-        scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
+        # scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
+        # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-TTTKD-v1m1-scannet -n baseline-TTTKD-v1m1-scannet-6e-3-2e-3 -r true
+        # scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-6e-3-2e-3 -r true
+        scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-pt-v3m2-scannet -n baseline-pt-v3m2-scannet-6e-3-2e-3-batch2-concerto -r true
         sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."
@@ -35,3 +38,6 @@ done
 # Running: joint-train-sceneTTT-v2-large-1_1_1-random-colorquant256
 # Stopped on 3090 (not enough memory): joint-train-sceneTTT-v2-large-1_1_1-colorquant64
 # Done on 3090: joint-train-sceneTTT-v2-large-1_1_1-colorquant64
+
+# python tools/test.py --config-file /home/liyunfei/SceneTTT/configs/sceneTTT/scanNet-to-s3dis_TTT.py --num-gpus 1 --options save_path="/home/liyunfei/SceneTTT/exp/sceneTTT/debug" weight="/home/lyd/Pointcept/exp/sceneTTT/joint_train/sonata/sceneTTT-24-10240/model/model_best.pth"
+# *7iXLs62Uu7Bn2d

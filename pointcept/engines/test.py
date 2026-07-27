@@ -211,7 +211,7 @@ class SemSegTester(TesterBase):
                 if len(fragment_list) == 1 and self.cfg.data.test.test_cfg.voxelize_train_mode:
                     # TRAIN_MODE
                     segment = fragment_list[0]['segment'].cpu().numpy()
-                pred = torch.zeros((segment.size, self.cfg.data.num_classes)).cuda()
+                pred = torch.zeros((segment.size, self.cfg.data.num_pred_classes if "num_pred_classes" in self.cfg.data else self.cfg.data.num_classes)).cuda()
                 # print("segment: ", segment.shape, segment)
                 for i in tqdm(range(len(fragment_list))):
                     fragment_batch_size = 1
@@ -358,11 +358,22 @@ class SemSegTester(TesterBase):
             iou = np.mean(iou_class[mask])
             acc = sum(intersection) / (sum(target) + 1e-10)
 
-            # print(iou_class)
+            if self.cfg.data.test.type == "S3DISDataset":
+                # only test on s3dis
+                categories = [1,2,5,6,7,8,9,10]
+                selected_classes = [
+                    i for i in categories if union[i] != 0
+                ]
+                iou_class = intersection / (union + 1e-10)
+                iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                acc = sum(intersection) / (sum(target) + 1e-10)
+                m_iou = np.mean(intersection_meter.sum[categories] / (union_meter.sum[categories] + 1e-10))
+                m_acc = np.mean(intersection_meter.sum[categories] / (target_meter.sum[categories] + 1e-10))
 
-            if cls_filter is not None:
-                m_iou = np.mean((intersection_meter.sum / (union_meter.sum + 1e-10))[cls_filter])
-                m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
+            # elif cls_filter is not None:
+            #     m_iou = np.mean((intersection_meter.sum / (union_meter.sum + 1e-10))[cls_filter])
+            #     m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
+
             else:
                 m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
                 m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
@@ -1814,6 +1825,8 @@ class SemSegTTTKDTester(TesterBase):
                     ):
                         output_dict = self.model(scene_dict, mode="ttt")
                         loss = output_dict["kd_loss"]
+                    
+                    print(f'TTT step {i + 1}: kd_loss = {loss.item():.4f}')
 
                     self.optimizer.zero_grad()
                     if self.cfg.enable_amp:

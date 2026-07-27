@@ -5,11 +5,11 @@ seed = 2025
 
 # batch_size = 24
 # num_worker = 48
-batch_size = 14
-num_worker = 28
-# batch_size = 3
-# num_worker = 6
-epoch = 600
+batch_size = 12
+num_worker = 24
+# batch_size = 2
+# num_worker = 4
+epoch = 800
 eval_epoch = 100
 clip_grad = 3.0
 sync_bn = False
@@ -20,9 +20,10 @@ find_unused_parameters = False
 mix_prob = 0
 naive_test_mode = False
 
-TTT_step = 3
-points_num = 102400
+TTT_step = 100
+TTT_points_num = 204800
 test = dict(type="SemSegTTTKDTester", verbose=True)
+# test = dict(type="SemSegTester", verbose=True)
 train = dict(type="DefaultTrainer")
 
 crop_h = 518
@@ -61,12 +62,15 @@ model = dict(
         enable_flash=True,
         upcast_attention=False,
         upcast_softmax=False,
+        # traceable=True,
         traceable=False,
         mask_token=False,
+        # enc_mode=True,
         enc_mode=False,
         freeze_encoder=False,
     ),
     backbone_out_channels=64,
+    # backbone_out_channels=1232,
     num_classes=20,
     criteria=[
         dict(type="CrossEntropyLoss", loss_weight=1.0, ignore_index=-1),
@@ -75,10 +79,11 @@ model = dict(
     image_weight_name="dinov2_vitl14",
     image_weight_path="facebook/dinov2-large",
     image_feature_dim=1024,
-    kd_hidden_channels=256,
+    kd_hidden_channels=128,
     kd_loss_weight=1.0,
     seg_loss_weight=1.0,
-    kd_pair_budget=4096,
+    # kd_pair_budget=4096,
+    kd_pair_budget=16384,
     patch_h=patch_h,
     patch_w=patch_w,
     enc2d_cos_shift=False,
@@ -87,7 +92,7 @@ model = dict(
 )
 
 # Joint training optimizer.
-optimizer = dict(type="AdamW", lr=0.006, weight_decay=0.02)
+optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
 scheduler = dict(
     type="OneCycleLR",
     max_lr=[0.006, 0.0006],
@@ -96,7 +101,13 @@ scheduler = dict(
     div_factor=10.0,
     final_div_factor=1000.0,
 )
-param_dicts = [dict(keyword="block", lr=0.0006)]
+param_dicts = [dict(keyword="block", lr=0.0002)]
+
+# TTT optimizer. The tester freezes non-backbone parameters before building it.
+# ttt_optimizer = dict(type="AdamW", lr=0.0002, weight_decay=0.02)
+# ttt_param_dicts = [dict(keyword="backbone", lr=0.0002)]
+ttt_optimizer = dict(type="SGD", lr=0.5, momentum=0.0, weight_decay=0.0)
+ttt_param_dicts = [dict(keyword="backbone", lr=0.5, weight_decay=0.0)]
 
 dataset_type = "ScanNetPreprocessedImagePointDataset"
 data_root = "data/concerto_scannet"
@@ -133,6 +144,7 @@ data = dict(
         split="train",
         data_root=data_root,
         preprocessed_root=preprocessed_root,
+        if_img=True,
         image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
@@ -197,6 +209,7 @@ data = dict(
         split="val",
         data_root=data_root,
         preprocessed_root=preprocessed_root,
+        if_img=False,
         image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
@@ -211,7 +224,6 @@ data = dict(
                         "normal",
                         "segment",
                         "instance",
-                        "correspondence",
                     )
                 },
             ),
@@ -232,9 +244,6 @@ data = dict(
                     "coord",
                     "grid_coord",
                     "segment",
-                    "feature2d",
-                    "img_num",
-                    "correspondence",
                 ),
                 offset_keys_dict=dict(offset="coord"),
                 feat_keys=("coord", "color", "normal"),
@@ -247,6 +256,7 @@ data = dict(
         split="val",
         data_root=data_root,
         preprocessed_root=preprocessed_root,
+        if_img=True,
         image_feature_dim=1024,
         crop_h=crop_h,
         crop_w=crop_w,
@@ -286,7 +296,7 @@ data = dict(
                     mode="train",
                     return_grid_coord=True,
                 ),
-                dict(type="SphereCrop", point_max=102400, mode="given"),
+                dict(type="SphereCrop", point_max=TTT_points_num, mode="given"),
                 dict(type="CenterShift", apply_z=False),
                 dict(type="ToTensor"),
                 dict(
@@ -323,10 +333,6 @@ data = dict(
     ),
 )
 
-# TTT optimizer. The tester freezes non-backbone parameters before building it.
-ttt_optimizer = dict(type="SGD", lr=1.0, momentum=0.0, weight_decay=0.0)
-ttt_param_dicts = [dict(keyword="backbone", lr=1.0, weight_decay=0.0)]
-
 hooks = [
     dict(
         type="CheckpointLoader",
@@ -339,3 +345,6 @@ hooks = [
     dict(type="CheckpointSaver", save_freq=None),
     dict(type="PreciseEvaluator", test_last=False),
 ]
+
+# scripts/train.sh -m 1 -g 7 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet -r true
+# python tools/test.py --config-file /home/liyunfei/Pointcept/configs/TTTKD/joint-train-TTTKD-v1m1-scannet.py --num-gpus 1 --options save_path="/home/liyunfei/Pointcept/exp/TTTKD/joint-train-TTTKD-v1m1-scannet-6e-3-2e-3-batch2-100step-sgd-1e-0-102400-16384/" weight="/home/liyunfei/Pointcept/exp/TTTKD/baseline-pt-v3m2-scannet-5e-3/model/model_best.pth"

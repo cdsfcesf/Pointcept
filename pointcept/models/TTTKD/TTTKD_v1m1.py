@@ -128,15 +128,20 @@ class TTTKDV1M1(nn.Module):
         return features
 
     def kd_loss(self, feat, data_dict):
+        def zero_loss():
+            if not self.training or self.kd_head is None:
+                return torch.tensor(0.0, device=feat.device)
+            return self.kd_head(feat).sum() * 0.0
+        
         if self.naive_test_mode:
-            return feat.sum() * 0.0
+            return zero_loss()
         if (
             "feature2d" not in data_dict
             and "images" not in data_dict
             or "correspondence" not in data_dict
             or "img_num" not in data_dict
         ):
-            return self.kd_head(feat).sum() * 0.0
+            return zero_loss()
 
         correspondence = data_dict["correspondence"]
         img_num = data_dict["img_num"].long().view(-1)
@@ -147,11 +152,11 @@ class TTTKDV1M1(nn.Module):
             and (images is None or images.numel() == 0)
         )
         if no_2d_input or correspondence.numel() == 0 or img_num.sum() == 0:
-            return self.kd_head(feat).sum() * 0.0
+            return zero_loss()
 
         valid = torch.any(correspondence != -1, dim=-1)
         if valid.sum() == 0:
-            return self.kd_head(feat).sum() * 0.0
+            return zero_loss()
 
         point_index, view_index = torch.where(valid)
         if self.kd_pair_budget is not None and point_index.numel() > self.kd_pair_budget:
@@ -170,7 +175,7 @@ class TTTKDV1M1(nn.Module):
         view_index = view_index[in_range]
         batch_index = batch_index[in_range]
         if point_index.numel() == 0:
-            return self.kd_head(feat).sum() * 0.0
+            return zero_loss()
 
         patch_coord = correspondence[point_index, view_index].long()
         row = patch_coord[:, 0]
@@ -187,7 +192,7 @@ class TTTKDV1M1(nn.Module):
         row = row[in_patch]
         col = col[in_patch]
         if point_index.numel() == 0:
-            return self.kd_head(feat).sum() * 0.0
+            return zero_loss()
 
         if feature2d is None:
             with torch.no_grad():

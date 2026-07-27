@@ -35,6 +35,8 @@ from pointcept.utils.scheduler import build_scheduler
 from pointcept.utils.events import EventStorage, ExceptionWriter
 from pointcept.utils.registry import Registry
 from pointcept.datasets.dataloader import DistributedImbalancedSampler
+import copy
+import gc
 
 TRAINERS = Registry("trainers")
 AMP_DTYPE = dict(
@@ -110,6 +112,7 @@ class TrainerBase:
             h.after_step()
 
     def after_epoch(self):
+        # gc.collect()
         for h in self.hooks:
             h.after_epoch()
         self.storage.reset_histories()
@@ -205,28 +208,33 @@ class Trainer(TrainerBase):
             auto_cast = torch.cuda.amp.autocast
 
         input_dict = self.comm_info["input_dict"]
+        input_dict_cuda = dict()
         for key in input_dict.keys():
             if isinstance(input_dict[key], torch.Tensor):
-                input_dict[key] = input_dict[key].cuda(non_blocking=True)
+                # input_dict[key] = input_dict[key].cuda(non_blocking=True)
+                input_dict_cuda[key] = input_dict[key].cuda(non_blocking=True)
+            else:
+                input_dict_cuda[key] = copy.deepcopy(input_dict[key])
 
         # Only clear gradients on first accumulation step
         if self._gradient_accumulation_counter == 0:
             self.optimizer.zero_grad()
 
         # torch.cuda.synchronize()
-        # print(f'run_step() 1 pre: {time.time() - start_time:.4f} s')
+        # time_1 = time.time() - start_time
 
         # Forward pass
         with auto_cast(
             enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
         ):
-            output_dict = self.model(input_dict)
+            # output_dict = self.model(input_dict)
+            output_dict = self.model(input_dict_cuda)
             loss = (
                 output_dict["loss"] / self.cfg.gradient_accumulation_steps
             )  # scale loss
 
         # torch.cuda.synchronize()
-        # print(f'run_step() 2 forward: {time.time() - start_time:.4f} s')
+        # time_2 = time.time() - start_time
 
         # Backward pass
         if self.cfg.enable_amp:
@@ -236,7 +244,7 @@ class Trainer(TrainerBase):
         self._gradient_accumulation_counter += 1
 
         # torch.cuda.synchronize()
-        # print(f'run_step() 3 backward: {time.time() - start_time:.4f} s')
+        # time_3 = time.time() - start_time
 
         # Perform optimizer step only when enough gradients have accumulated
         if self._gradient_accumulation_counter >= self.cfg.gradient_accumulation_steps:
@@ -268,9 +276,11 @@ class Trainer(TrainerBase):
         if self.cfg.empty_cache:
             torch.cuda.empty_cache()
         self.comm_info["model_output_dict"] = output_dict
+        del input_dict_cuda
 
         # torch.cuda.synchronize()
-        # print(f'run_step() end: {time.time() - start_time:.4f} s')
+        # time_4 = time.time() - start_time
+        # print(f'run_step() end: {time_4:.4f} s ({time_1:.3f}, {time_2 - time_1:.3f}, {time_3 - time_2:.3f}, {time_4 - time_3:.3f})')
 
     def after_epoch(self):
         for h in self.hooks:
@@ -392,7 +402,7 @@ class Trainer(TrainerBase):
             * self.cfg.eval_epoch
             // self.cfg.gradient_accumulation_steps
         )
-        print(f'len(self.train_loader) = {len(self.train_loader)}, self.cfg.eval_epoch = {self.cfg.eval_epoch}, self.cfg.gradient_accumulation_steps = {self.cfg.gradient_accumulation_steps}, self.cfg.scheduler.total_steps = {self.cfg.scheduler.total_steps}')
+        # print(f'len(self.train_loader) = {len(self.train_loader)}, self.cfg.eval_epoch = {self.cfg.eval_epoch}, self.cfg.gradient_accumulation_steps = {self.cfg.gradient_accumulation_steps}, self.cfg.scheduler.total_steps = {self.cfg.scheduler.total_steps}')
         return build_scheduler(self.cfg.scheduler, self.optimizer)
 
     def build_scaler(self):
