@@ -1734,6 +1734,60 @@ class SemSegTTTKDTester(TesterBase):
                 data_dict[key] = data_dict[key].cuda(non_blocking=True)
         return data_dict
 
+    def _report_reliability(self, scene_dict, data_name, logger):
+        model = self.model.module if hasattr(self.model, "module") else self.model
+        if not hasattr(model, "measure_2d_reliability"):
+            logger.warning(
+                "TTT reliability diagnostics are unavailable for model %s.",
+                type(model).__name__,
+            )
+            return
+
+        sample_points = getattr(self.cfg, "ttt_reliability_sample_points", 16384)
+        hist_bins = getattr(self.cfg, "ttt_reliability_hist_bins", 10)
+        stats = model.measure_2d_reliability(
+            scene_dict,
+            sample_points=sample_points,
+            hist_bins=hist_bins,
+        )
+        if stats is None:
+            logger.warning(
+                "TTT reliability [%s]: no valid image features/correspondences.",
+                data_name,
+            )
+            return
+
+        logger.info(
+            "TTT reliability [%s]: sampled=%d, n_visible_img "
+            "mean/min/max=%.3f/%d/%d, n_visible=0/1/2+=%d/%d/%d",
+            data_name,
+            stats["sampled_points"],
+            stats["visible_mean"],
+            stats["visible_min"],
+            stats["visible_max"],
+            stats["zero_visible"],
+            stats["single_visible"],
+            stats["multi_visible"],
+        )
+        logger.info(
+            "TTT reliability [%s, n_visible_img>=2]: mean/min/max=%.4f/%.4f/%.4f",
+            data_name,
+            stats["reliability_mean"],
+            stats["reliability_min"],
+            stats["reliability_max"],
+        )
+        bin_width = 1.0 / stats["hist_bins"]
+        histogram = " ".join(
+            "[{:.1f},{:.1f}{}:{}".format(
+                i * bin_width,
+                (i + 1) * bin_width,
+                "]" if i == stats["hist_bins"] - 1 else ")",
+                count,
+            )
+            for i, count in enumerate(stats["histogram"])
+        )
+        logger.info("TTT reliability histogram [%s]: %s", data_name, histogram)
+
     def _inference_fragment(self, fragment_list, n_points):
         pred = torch.zeros((n_points, self.cfg.data.num_pred_classes)).cuda()
         self.model.eval()
@@ -1775,6 +1829,19 @@ class SemSegTTTKDTester(TesterBase):
         record = {}
 
         requires_grad = self._set_ttt_trainable()
+        ttt_model = self.model.module if hasattr(self.model, "module") else self.model
+        ttt_model.ttt_reliability_enable = getattr(
+            self.cfg, "ttt_reliability_enable", False
+        )
+        ttt_model.ttt_reliability_diagnostics = getattr(
+            self.cfg, "ttt_reliability_diagnostics", False
+        )
+        ttt_model.ttt_reliability_sample_points = getattr(
+            self.cfg, "ttt_reliability_sample_points", 16384
+        )
+        ttt_model.ttt_reliability_multi_view_only = getattr(
+            self.cfg, "ttt_reliability_multi_view_only", False
+        )
         optimizer_cfg = (
             self.cfg.ttt_optimizer if hasattr(self.cfg, "ttt_optimizer") else self.cfg.optimizer
         )
@@ -1817,14 +1884,40 @@ class SemSegTTTKDTester(TesterBase):
                 assert "scene_dict" in data_dict, "SemSegTTTKDTester requires scene_dict"
                 scene_dict = self._to_cuda(data_dict.pop("scene_dict"))
 
+                if (
+                    getattr(self.cfg, "ttt_reliability_enable", False)
+                    and getattr(self.cfg, "ttt_reliability_diagnostics", False)
+                ):
+                    self._report_reliability(scene_dict, data_name, logger)
+
                 self.model.eval()
                 self.model.apply(self._freeze_bn_stats)
+                ttt_model.last_reliability_kd_stats = None
                 for i in range(self.cfg.TTT_step):
                     with auto_cast(
                         enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
                     ):
                         output_dict = self.model(scene_dict, mode="ttt")
                         loss = output_dict["kd_loss"]
+
+                    if (
+                        i == 0
+                        and getattr(self.cfg, "ttt_reliability_enable", False)
+                        and ttt_model.last_reliability_kd_stats is not None
+                    ):
+                        stats = ttt_model.last_reliability_kd_stats
+                        logger.info(
+                            "TTT KD sampling [%s]: points=%d, pairs=%d, "
+                            "n_visible_img mean/min/max=%.3f/%d/%d, "
+                            "reliability_mean=%.4f",
+                            data_name,
+                            stats["selected_points"],
+                            stats["selected_pairs"],
+                            stats["visible_mean"].item(),
+                            int(stats["visible_min"].item()),
+                            int(stats["visible_max"].item()),
+                            stats["reliability_mean"].item(),
+                        )
                     
                     print(f'TTT step {i + 1}: kd_loss = {loss.item():.4f}')
 
