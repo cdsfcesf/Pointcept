@@ -21,7 +21,7 @@ from pointcept.utils.logger import get_root_logger
 from pointcept.utils.cache import shared_dict
 
 from .builder import DATASETS, build_dataset
-from .transform import Compose, TRANSFORMS
+from .transform import Compose, TRANSFORMS, index_operator
 
 INTERPOLATION_MODE = {
     "bilinear": InterpolationMode.BILINEAR,
@@ -274,6 +274,16 @@ class DefaultImagePointDataset(Dataset):
             self.aug_transform = [Compose(aug) for aug in self.test_cfg.aug_transform]
             if "scene_transform" in self.test_cfg:
                 self.scene_transform = Compose(self.test_cfg.scene_transform)
+            if "scene_crop" in self.test_cfg:
+                assert "scene_pre_transform" in self.test_cfg
+                assert "scene_post_transform" in self.test_cfg
+                self.scene_pre_transform = Compose(self.test_cfg.scene_pre_transform)
+                self.scene_crop = TRANSFORMS.build(self.test_cfg.scene_crop)
+                self.scene_aug_transform = [
+                    Compose(aug)
+                    for aug in self.test_cfg.get("scene_aug_transform", [[]])
+                ]
+                self.scene_post_transform = Compose(self.test_cfg.scene_post_transform)
 
         self.data_list, self.split_list = self.get_data_list()
         if isinstance(self.data_list, dict):
@@ -467,7 +477,25 @@ class DefaultImagePointDataset(Dataset):
             result_dict["origin_segment"] = data_dict.pop("origin_segment")
             result_dict["inverse"] = data_dict.pop("inverse")
 
-        if "scene_transform" in self.test_cfg:
+        if "scene_crop" in self.test_cfg:
+            scene_data = self.scene_pre_transform(deepcopy(data_dict))
+            scene_data_list = self.scene_crop(scene_data)
+            if not isinstance(scene_data_list, list):
+                scene_data_list = [scene_data_list]
+            scene_dict_list = []
+            for scene_data in scene_data_list:
+                scene_index = np.arange(scene_data["coord"].shape[0])
+                for scene_aug in self.scene_aug_transform:
+                    # Copy point-wise arrays so geometric transforms cannot
+                    # modify another view. Non-point data such as feature2d is
+                    # deliberately shared to avoid large memory duplication.
+                    scene_view = index_operator(
+                        scene_data, scene_index, duplicate=True
+                    )
+                    scene_view = scene_aug(scene_view)
+                    scene_dict_list.append(self.scene_post_transform(scene_view))
+            result_dict["scene_dict_list"] = scene_dict_list
+        elif "scene_transform" in self.test_cfg:
             scene_dict = self.scene_transform(deepcopy(data_dict))
             result_dict["scene_dict"] = scene_dict
 

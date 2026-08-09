@@ -1881,19 +1881,51 @@ class SemSegTTTKDTester(TesterBase):
                 if "origin_segment" in data_dict.keys():
                     segment = data_dict["origin_segment"]
             else:
-                assert "scene_dict" in data_dict, "SemSegTTTKDTester requires scene_dict"
-                scene_dict = self._to_cuda(data_dict.pop("scene_dict"))
+                assert "scene_dict_list" in data_dict or "scene_dict" in data_dict, (
+                    "SemSegTTTKDTester requires scene_dict_list or scene_dict"
+                )
+                if "scene_dict_list" in data_dict:
+                    scene_dicts = data_dict.pop("scene_dict_list")
+                else:
+                    scene_dicts = [data_dict.pop("scene_dict")]
+
+                # The 2D features are identical across crops. Upload them once
+                # and share the CUDA tensor to avoid multiplying GPU memory by
+                # the number of K-means crops.
+                shared_feature2d = None
+                for scene_idx, scene_dict in enumerate(scene_dicts):
+                    if scene_idx == 0:
+                        scene_dicts[scene_idx] = self._to_cuda(scene_dict)
+                        shared_feature2d = scene_dicts[scene_idx].get(
+                            "feature2d", None
+                        )
+                    else:
+                        scene_dict.pop("feature2d", None)
+                        scene_dicts[scene_idx] = self._to_cuda(scene_dict)
+                        if shared_feature2d is not None:
+                            scene_dicts[scene_idx]["feature2d"] = shared_feature2d
+
+                logger.info(
+                    "TTT-KD [%s]: adapting on %d scene view(s) with %d total steps.",
+                    data_name,
+                    len(scene_dicts),
+                    self.cfg.TTT_step,
+                )
 
                 if (
                     getattr(self.cfg, "ttt_reliability_enable", False)
                     and getattr(self.cfg, "ttt_reliability_diagnostics", False)
                 ):
-                    self._report_reliability(scene_dict, data_name, logger)
+                    for scene_idx, scene_dict in enumerate(scene_dicts):
+                        self._report_reliability(
+                            scene_dict, f"{data_name}/view-{scene_idx}", logger
+                        )
 
                 self.model.eval()
                 self.model.apply(self._freeze_bn_stats)
                 ttt_model.last_reliability_kd_stats = None
                 for i in range(self.cfg.TTT_step):
+                    scene_dict = scene_dicts[i % len(scene_dicts)]
                     with auto_cast(
                         enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
                     ):

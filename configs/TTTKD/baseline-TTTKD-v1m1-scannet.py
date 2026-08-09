@@ -17,7 +17,7 @@ enable_amp = True
 amp_dtype = "float16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0.8
+mix_prob = 0.0
 naive_test_mode = True
 
 TTT_step = 3

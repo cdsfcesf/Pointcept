@@ -1077,6 +1077,109 @@ class SphereCrop(object):
 
 
 @TRANSFORMS.register_module()
+class KMeansSphereCrop(object):
+    """Generate spatially diverse sphere crops centered on visible points."""
+
+    def __init__(
+        self,
+        point_max=80000,
+        num_crops=4,
+        sample_size=10000,
+        max_iter=30,
+        tol=1e-4,
+    ):
+        assert point_max > 0
+        assert num_crops > 0
+        assert sample_size > 0
+        assert max_iter > 0
+        self.point_max = point_max
+        self.num_crops = num_crops
+        self.sample_size = sample_size
+        self.max_iter = max_iter
+        self.tol = tol
+
+    def _kmeans(self, coord):
+        """Run a small NumPy K-means on an already bounded point sample."""
+        num_points = coord.shape[0]
+        num_clusters = min(self.num_crops, num_points)
+
+        # K-means++ initialization improves spatial coverage without adding a
+        # dependency on scikit-learn at test time.
+        centers = np.empty((num_clusters, coord.shape[1]), dtype=np.float32)
+        centers[0] = coord[np.random.randint(num_points)]
+        closest_dist = np.sum(np.square(coord - centers[0]), axis=1)
+        for cluster_idx in range(1, num_clusters):
+            total_dist = closest_dist.sum(dtype=np.float64)
+            if total_dist <= 0:
+                center_idx = np.random.randint(num_points)
+            else:
+                probability = closest_dist.astype(np.float64)
+                probability /= probability.sum()
+                center_idx = np.random.choice(num_points, p=probability)
+            centers[cluster_idx] = coord[center_idx]
+            center_dist = np.sum(
+                np.square(coord - centers[cluster_idx]), axis=1
+            )
+            closest_dist = np.minimum(closest_dist, center_dist)
+
+        for _ in range(self.max_iter):
+            distance = np.sum(
+                np.square(coord[:, None, :] - centers[None, :, :]), axis=2
+            )
+            assignment = np.argmin(distance, axis=1)
+            updated_centers = centers.copy()
+            for cluster_idx in range(num_clusters):
+                cluster_mask = assignment == cluster_idx
+                if np.any(cluster_mask):
+                    updated_centers[cluster_idx] = coord[cluster_mask].mean(axis=0)
+                else:
+                    # Re-seed an empty cluster at the least represented point.
+                    updated_centers[cluster_idx] = coord[
+                        np.argmax(np.min(distance, axis=1))
+                    ]
+            center_shift = np.linalg.norm(updated_centers - centers, axis=1).max()
+            centers = updated_centers
+            if center_shift <= self.tol:
+                break
+        return centers
+
+    def __call__(self, data_dict):
+        assert "coord" in data_dict
+        assert "correspondence" in data_dict
+
+        coord = data_dict["coord"]
+        point_count = coord.shape[0]
+        if point_count <= self.point_max:
+            return [data_dict]
+
+        correspondence = data_dict["correspondence"]
+        assert correspondence.shape[0] == point_count
+        valid_pair = np.all(correspondence >= 0, axis=-1)
+        visible_index = np.flatnonzero(np.any(valid_pair, axis=1))
+
+        # A scene without valid correspondences cannot be made
+        # correspondence-rich. Fall back to clustering all scene points so the
+        # interface and spatial coverage remain well defined.
+        candidate_index = (
+            visible_index if visible_index.size > 0 else np.arange(point_count)
+        )
+        if candidate_index.size > self.sample_size:
+            candidate_index = np.random.choice(
+                candidate_index, self.sample_size, replace=False
+            )
+        centers = self._kmeans(coord[candidate_index].astype(np.float32, copy=False))
+
+        crop_list = []
+        for center in centers:
+            distance = np.sum(np.square(coord - center), axis=1)
+            crop_index = np.argpartition(distance, self.point_max - 1)[
+                : self.point_max
+            ]
+            crop_list.append(index_operator(data_dict, crop_index, duplicate=True))
+        return crop_list
+
+
+@TRANSFORMS.register_module()
 class ClassAwareSphereCrop(object):
     """Sphere crop that preferentially centers on a requested semantic class."""
 

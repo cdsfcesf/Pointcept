@@ -17,11 +17,14 @@ enable_amp = True
 amp_dtype = "float16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0.8
+mix_prob = 0.0
 naive_test_mode = False
 
 TTT_step = 50
-TTT_points_num = 102400
+# TTT_points_num = 204800
+TTT_points_num = 10000000
+TTT_crop_num = 1
+TTT_kmeans_sample_size = 1000
 ttt_reliability_enable = False
 ttt_reliability_diagnostics = True
 ttt_reliability_sample_points = 16384
@@ -233,12 +236,14 @@ data = dict(
                 },
             ),
             dict(type="CenterShift", apply_z=True),
+            dict(type="Copy", keys_dict={"segment": "origin_segment"}),
             dict(
                 type="GridSample",
                 grid_size=0.02,
                 hash_type="fnv",
                 mode="train",
                 return_grid_coord=True,
+                return_inverse=True,
             ),
             dict(type="CenterShift", apply_z=False),
             dict(type="NormalizeColor"),
@@ -249,6 +254,8 @@ data = dict(
                     "coord",
                     "grid_coord",
                     "segment",
+                    "origin_segment",
+                    "inverse",
                 ),
                 offset_keys_dict=dict(offset="coord"),
                 feat_keys=("coord", "color", "normal"),
@@ -293,7 +300,7 @@ data = dict(
                 return_grid_coord=True,
             ),
             crop=None,
-            scene_transform=[
+            scene_pre_transform=[
                 dict(
                     type="GridSample",
                     grid_size=0.02,
@@ -301,7 +308,48 @@ data = dict(
                     mode="train",
                     return_grid_coord=True,
                 ),
-                dict(type="SphereCrop", point_max=TTT_points_num, mode="given"),
+            ],
+            scene_crop=dict(
+                type="KMeansSphereCrop",
+                point_max=TTT_points_num,
+                num_crops=TTT_crop_num,
+                sample_size=TTT_kmeans_sample_size,
+            ),
+            scene_aug_transform=[
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[0],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[1 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+            ],
+            scene_post_transform=[
                 dict(type="CenterShift", apply_z=False),
                 dict(type="ToTensor"),
                 dict(
