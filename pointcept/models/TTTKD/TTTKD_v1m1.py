@@ -42,6 +42,11 @@ class TTTKDV1M1(nn.Module):
     ):
         super().__init__()
         self.naive_test_mode = naive_test_mode
+        self.seg_head = (
+            nn.Linear(backbone_out_channels, num_classes)
+            if num_classes > 0
+            else nn.Identity()
+        )
         self.backbone = build_model(backbone)
         self.num_classes = num_classes
         self.criteria = build_criteria(criteria)
@@ -63,11 +68,6 @@ class TTTKDV1M1(nn.Module):
         self.ttt_reliability_sample_points = 16384
         self.ttt_reliability_multi_view_only = False
 
-        self.seg_head = (
-            nn.Linear(backbone_out_channels, num_classes)
-            if num_classes > 0
-            else nn.Identity()
-        )
         if not self.naive_test_mode:
             self.kd_head = nn.Sequential(
                 nn.Linear(backbone_out_channels, kd_hidden_channels),

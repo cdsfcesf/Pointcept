@@ -181,8 +181,8 @@ class SemSegTester(TesterBase):
             ) as f:
                 json.dump(submission, f, indent=4)
         
-        #### ADD        
-        if self.cfg.data.test.type == "S3DISDataset":
+        #### ADD
+        if self.cfg.data.test.type == "S3DISDataset" and False:
             # cls_filter = [0, 1, 2, 4, 5, 6, 9, 13]
             cls_filter = [1,2,5,6,7,8,9,10]
         else:
@@ -247,12 +247,12 @@ class SemSegTester(TesterBase):
                 if self.cfg.data.test.type == "ScanNetPPDataset":
                     pred = pred.topk(3, dim=1)[1].data.cpu().numpy()
                 else:
-                    topk_pred = pred.topk(3, dim=1)[1].data.cpu().numpy()
+                    # topk_pred = pred.topk(3, dim=1)[1].data.cpu().numpy()
                     pred = pred.max(1)[1].data.cpu().numpy()
                 if "origin_segment" in data_dict.keys():
                     assert "inverse" in data_dict.keys()
                     pred = pred[data_dict["inverse"]]
-                    topk_pred = topk_pred[data_dict["inverse"]]
+                    # topk_pred = topk_pred[data_dict["inverse"]]
                     segment = data_dict["origin_segment"]
                 np.save(pred_save_path, pred)
             if (
@@ -320,7 +320,7 @@ class SemSegTester(TesterBase):
                     output[scannet_output == scannet_label] = target_label
                 return output
             
-            if self.cfg.data.test.type == "S3DISDataset":
+            if self.cfg.data.test.type == "S3DISDataset" and False:
                 # ScanNet to S3DIS mapping
                 scannet_to_s3dis = {
                     0: 2,   # wall
@@ -358,7 +358,7 @@ class SemSegTester(TesterBase):
             iou = np.mean(iou_class[mask])
             acc = sum(intersection) / (sum(target) + 1e-10)
 
-            if self.cfg.data.test.type == "S3DISDataset":
+            if self.cfg.data.test.type == "S3DISDataset" and False:
                 # only test on s3dis
                 categories = [1,2,5,6,7,8,9,10]
                 selected_classes = [

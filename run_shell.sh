@@ -21,8 +21,8 @@ while true; do
         # scripts/train.sh -m 1 -g 7 -d sceneTTT -c joint-train-sceneTTT-v1m2-scannet -n joint-train-sceneTTT-v1m2-scannet-0.5 -r true
         # scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
         # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-TTTKD-v1m1-scannet -n baseline-TTTKD-v1m1-scannet-6e-3-2e-3 -r true
-        # scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-6e-3-2e-3 -r true
-        scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-pt-v3m2-scannet -n baseline-pt-v3m2-scannet-6e-3-2e-3-batch2-concerto -r true
+        scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-correct-order -r true
+        # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-pt-v3m2-scannet -n baseline-pt-v3m2-scannet-6e-3-2e-3-batch2-concerto -r true
         sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."

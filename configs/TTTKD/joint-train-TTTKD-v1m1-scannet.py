@@ -11,13 +11,13 @@ num_worker = 24
 # num_worker = 4
 epoch = 800
 eval_epoch = 100
-clip_grad = 3.0
+clip_grad = None
 sync_bn = False
 enable_amp = True
-amp_dtype = "bfloat16"
+amp_dtype = "float16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0
+mix_prob = 0.8
 naive_test_mode = False
 
 TTT_step = 50
@@ -87,8 +87,8 @@ model = dict(
     kd_hidden_channels=128,
     kd_loss_weight=1.0,
     seg_loss_weight=1.0,
-    # kd_pair_budget=4096,
-    kd_pair_budget=16384,
+    kd_pair_budget=4096,
+    # kd_pair_budget=16384,
     patch_h=patch_h,
     patch_w=patch_w,
     enc2d_cos_shift=False,
@@ -97,7 +97,7 @@ model = dict(
 )
 
 # Joint training optimizer.
-optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
+optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.05)
 scheduler = dict(
     type="OneCycleLR",
     max_lr=[0.006, 0.0006],
@@ -333,6 +333,39 @@ data = dict(
                 [dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1)],
                 [dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1)],
                 [dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1)],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[0], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[0], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [dict(type="RandomFlip", p=1)],
             ],
         ),
     ),

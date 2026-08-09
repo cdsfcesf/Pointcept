@@ -1077,6 +1077,44 @@ class SphereCrop(object):
 
 
 @TRANSFORMS.register_module()
+class ClassAwareSphereCrop(object):
+    """Sphere crop that preferentially centers on a requested semantic class."""
+
+    def __init__(
+        self,
+        target_class,
+        point_max=80000,
+        sample_rate=None,
+        target_probability=0.5,
+    ):
+        self.target_class = target_class
+        self.point_max = point_max
+        self.sample_rate = sample_rate
+        self.target_probability = target_probability
+
+    def __call__(self, data_dict):
+        assert "coord" in data_dict and "segment" in data_dict
+        num_points = data_dict["coord"].shape[0]
+        point_max = self.point_max
+        if self.sample_rate is not None:
+            sample_max = int(self.sample_rate * num_points)
+            point_max = sample_max if point_max is None else min(point_max, sample_max)
+
+        if num_points <= point_max:
+            return data_dict
+
+        target_index = np.flatnonzero(data_dict["segment"] == self.target_class)
+        if len(target_index) and random.random() < self.target_probability:
+            center_index = np.random.choice(target_index)
+        else:
+            center_index = np.random.randint(num_points)
+        center = data_dict["coord"][center_index]
+        distance = np.sum(np.square(data_dict["coord"] - center), axis=1)
+        idx_crop = np.argpartition(distance, point_max - 1)[:point_max]
+        return index_operator(data_dict, idx_crop)
+
+
+@TRANSFORMS.register_module()
 class ShufflePoint(object):
     def __call__(self, data_dict):
         assert "coord" in data_dict.keys()
@@ -1580,10 +1618,31 @@ class SegmentRemap(object):
     def __init__(
         self,
         mapping,
+        keys=("segment",),
     ):
-        self.mapping = mapping
+        self.mapping = np.asarray(mapping)
+        self.keys = (keys,) if isinstance(keys, str) else tuple(keys)
 
     def __call__(self, point):
-        m = lambda x: (self.mapping[x] if x >= 0 else -1)
-        point["segment"].apply_(m)
+        for key in self.keys:
+            if key not in point:
+                continue
+            segment = point[key]
+            if isinstance(segment, np.ndarray):
+                remapped = np.full(segment.shape, -1, dtype=np.int64)
+                valid = (segment >= 0) & (segment < len(self.mapping))
+                remapped[valid] = self.mapping[segment[valid].astype(np.int64)]
+                point[key] = remapped
+            elif isinstance(segment, torch.Tensor):
+                remapped = torch.full_like(segment, -1, dtype=torch.long)
+                valid = (segment >= 0) & (segment < len(self.mapping))
+                mapping = torch.as_tensor(
+                    self.mapping, dtype=torch.long, device=segment.device
+                )
+                remapped[valid] = mapping[segment[valid].long()]
+                point[key] = remapped
+            else:
+                raise TypeError(
+                    f"SegmentRemap expects numpy arrays or tensors, got {type(segment)}"
+                )
         return point
