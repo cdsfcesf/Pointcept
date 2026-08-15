@@ -14,10 +14,10 @@ eval_epoch = 100
 clip_grad = None
 sync_bn = False
 enable_amp = True
-amp_dtype = "float16"
+amp_dtype = "bfloat16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0.0
+mix_prob = 0.8
 naive_test_mode = True
 
 TTT_step = 3
