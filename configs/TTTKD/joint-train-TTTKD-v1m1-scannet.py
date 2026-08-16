@@ -17,14 +17,14 @@ enable_amp = True
 amp_dtype = "bfloat16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0.8
+mix_prob = 0.0
 naive_test_mode = False
 
 TTT_step = 100
 # TTT_points_num = 204800
 TTT_points_num = 10000000
 TTT_crop_num = 1
-TTT_kmeans_sample_size = 1000
+TTT_kmeans_sample_size = 3000
 ttt_reliability_enable = False
 ttt_reliability_diagnostics = True
 ttt_reliability_sample_points = 16384
