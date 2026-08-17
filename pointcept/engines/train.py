@@ -228,6 +228,7 @@ class Trainer(TrainerBase):
             enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
         ):
             # output_dict = self.model(input_dict)
+            # print(input_dict_cuda['coord'].shape)
             output_dict = self.model(input_dict_cuda)
             loss = (
                 output_dict["loss"] / self.cfg.gradient_accumulation_steps

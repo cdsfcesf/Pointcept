@@ -2,7 +2,7 @@
 
 while true; do
     # 获取第一张显卡的内存使用情况
-    gpu_memory=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i 0 | awk '{print $1}')
+    gpu_memory=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i 1 | awk '{print $1}')
 
     # 检查显卡内存是否小于2G
     if [ "$gpu_memory" -lt 2048 ]; then
@@ -21,8 +21,8 @@ while true; do
         # scripts/train.sh -m 1 -g 7 -d sceneTTT -c joint-train-sceneTTT-v1m2-scannet -n joint-train-sceneTTT-v1m2-scannet-0.5 -r true
         # scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
         # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-TTTKD-v1m1-scannet -n baseline-TTTKD-v1m1-scannet-6e-3-2e-3 -r true
-        scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-correct-order -r true
-        # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-pt-v3m2-scannet -n baseline-pt-v3m2-scannet-6e-3-2e-3-batch2-concerto -r true
+        # scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-correct-order -r true
+        scripts/train.sh -m 1 -g 6 -d utonia -c semseg-utonia-v1m1-7d-cbims-nuscenes-ft -n semseg-utonia-v1m1-7d-cbims-nuscenes-ft -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
         sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."

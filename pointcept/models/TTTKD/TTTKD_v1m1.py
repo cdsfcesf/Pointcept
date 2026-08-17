@@ -112,6 +112,13 @@ class TTTKDV1M1(nn.Module):
             feat = backbone_out
         return feat
 
+    @staticmethod
+    def point_image_batch(data_dict):
+        """Map each point to its source image group, including after mixing."""
+        if "point_img_batch" in data_dict:
+            return data_dict["point_img_batch"].long()
+        return offset2batch(data_dict["offset"].int())
+
     @torch.no_grad()
     def enc2d_forward(self, images):
         assert self.enc2d_model is not None
@@ -162,7 +169,7 @@ class TTTKDV1M1(nn.Module):
             :sample_count
         ]
         sampled_correspondence = correspondence[sample_index]
-        sampled_batch = offset2batch(data_dict["offset"].int())[sample_index]
+        sampled_batch = self.point_image_batch(data_dict)[sample_index]
 
         # Float32 accumulation makes the agreement statistic insensitive to the
         # storage precision of preprocessed DINO features.
@@ -248,7 +255,7 @@ class TTTKDV1M1(nn.Module):
         self, feat, data_dict, feature2d, correspondence, img_num
     ):
         num_points, num_views = correspondence.shape[:2]
-        point_batch = offset2batch(data_dict["offset"].int())
+        point_batch = self.point_image_batch(data_dict)
         row = correspondence[..., 0]
         col = correspondence[..., 1]
         valid = (
@@ -406,7 +413,7 @@ class TTTKDV1M1(nn.Module):
             point_index = point_index[perm]
             view_index = view_index[perm]
 
-        batch_index = offset2batch(data_dict["offset"].int())[point_index]
+        batch_index = self.point_image_batch(data_dict)[point_index]
         img_offset = torch.cat(
             [img_num.new_zeros(1), torch.cumsum(img_num, dim=0)], dim=0
         )

@@ -211,6 +211,19 @@ def point_collate_fn(batch, mix_prob=0):
     )  # currently, only support input_dict, rather than input_list
     batch = collate_fn(batch)
     if random.random() < mix_prob:
+        # Point mixing merges pairs of point-cloud batches by changing their
+        # offsets. Image correspondences, however, are indexed in each source
+        # scene's local view space. Preserve that source-scene assignment so
+        # image consumers do not mistake the mixed point batch for an image
+        # batch and associate the second scene with the first scene's images.
+        preserve_image_batch = (
+            "correspondence" in batch
+            and "img_num" in batch
+            and ("feature2d" in batch or "images" in batch)
+        )
+        if preserve_image_batch:
+            batch["point_img_batch"] = offset2batch(batch["offset"])
+
         valid_keys = [
             "coord",
             "grid_coord",
@@ -272,7 +285,7 @@ def point_collate_fn(batch, mix_prob=0):
                 batch["images"] = imgs
                 batch["img_num"] = img_num
 
-        if "img_num" in batch.keys():
+        if "img_num" in batch.keys() and not preserve_image_batch:
             n = batch["img_num"].shape[0]
             num_pairs = n // 2
             len_pairs = num_pairs * 2
