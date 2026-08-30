@@ -1186,27 +1186,25 @@ class ClassAwareSphereCrop(object):
     def __init__(
         self,
         target_class,
-        point_max=80000,
-        sample_rate=None,
         target_probability=0.5,
+        point_max=80000,
+        distance_max=None,
+        sample_rate=None,
     ):
-        self.target_class = target_class
-        self.point_max = point_max
-        self.sample_rate = sample_rate
+        self.target_class = target_class if isinstance(target_class, list) else [target_class]
         self.target_probability = target_probability
+        self.point_max = point_max
+        self.distance_max = distance_max
+        self.sample_rate = sample_rate
 
     def __call__(self, data_dict):
         assert "coord" in data_dict and "segment" in data_dict
         num_points = data_dict["coord"].shape[0]
-        point_max = self.point_max
+        point_max = min(self.point_max, num_points)
         if self.sample_rate is not None:
-            sample_max = int(self.sample_rate * num_points)
-            point_max = sample_max if point_max is None else min(point_max, sample_max)
+            point_max = min(point_max, int(self.sample_rate * num_points))
 
-        if num_points <= point_max:
-            return data_dict
-
-        target_index = np.flatnonzero(data_dict["segment"] == self.target_class)
+        target_index = np.flatnonzero(np.isin(data_dict["segment"], self.target_class))
         if len(target_index) and random.random() < self.target_probability:
             center_index = np.random.choice(target_index)
         else:
@@ -1214,6 +1212,8 @@ class ClassAwareSphereCrop(object):
         center = data_dict["coord"][center_index]
         distance = np.sum(np.square(data_dict["coord"] - center), axis=1)
         idx_crop = np.argpartition(distance, point_max - 1)[:point_max]
+        if self.distance_max is not None:
+            idx_crop = idx_crop[distance[idx_crop] < self.distance_max]
         return index_operator(data_dict, idx_crop)
 
 

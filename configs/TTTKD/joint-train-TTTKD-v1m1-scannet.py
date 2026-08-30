@@ -14,7 +14,7 @@ eval_epoch = 100
 clip_grad = None
 sync_bn = False
 enable_amp = True
-amp_dtype = "bfloat16"
+amp_dtype = "float16"
 empty_cache = False
 find_unused_parameters = False
 mix_prob = 0.8
@@ -30,6 +30,7 @@ ttt_reliability_diagnostics = True
 ttt_reliability_sample_points = 16384
 ttt_reliability_hist_bins = 10
 ttt_reliability_multi_view_only = True
+ttt_heldout_scenes = 2
 test = dict(type="SemSegTTTKDTester", verbose=True)
 # test = dict(type="SemSegTester", verbose=True)
 train = dict(type="DefaultTrainer")
@@ -90,8 +91,8 @@ model = dict(
     kd_hidden_channels=128,
     kd_loss_weight=1.0,
     seg_loss_weight=1.0,
-    kd_pair_budget=4096,
-    # kd_pair_budget=16384,
+    # kd_pair_budget=4096,
+    kd_pair_budget=16384,
     patch_h=patch_h,
     patch_w=patch_w,
     enc2d_cos_shift=False,
@@ -447,6 +448,35 @@ data = dict(
                     ),
                     dict(
                         type="RandomScale",scale=[1.05, 1.05]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(type="RandomFlip", p=1),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[3 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[0.95, 0.95]
                     ),
                     dict(
                         type="GridSample",

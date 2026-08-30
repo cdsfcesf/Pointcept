@@ -1842,6 +1842,7 @@ class SemSegTTTKDTester(TesterBase):
         ttt_model.ttt_reliability_multi_view_only = getattr(
             self.cfg, "ttt_reliability_multi_view_only", False
         )
+        ttt_heldout_scenes = getattr(self.cfg, "ttt_heldout_scenes", 0)
         optimizer_cfg = (
             self.cfg.ttt_optimizer if hasattr(self.cfg, "ttt_optimizer") else self.cfg.optimizer
         )
@@ -1924,16 +1925,37 @@ class SemSegTTTKDTester(TesterBase):
                 self.model.eval()
                 self.model.apply(self._freeze_bn_stats)
                 ttt_model.last_reliability_kd_stats = None
-                for i in range(self.cfg.TTT_step):
-                    scene_dict = scene_dicts[i % len(scene_dicts)]
+                heldout_scenes = min(ttt_heldout_scenes, max(len(scene_dicts) - 1, 0))
+                i = n_updates = 0
+                while n_updates < self.cfg.TTT_step:
+                    scene_idx = i % len(scene_dicts)
+                    i += 1
+                    scene_dict = scene_dicts[scene_idx]
+                    is_heldout = scene_idx >= len(scene_dicts) - heldout_scenes
                     with auto_cast(
                         enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
-                    ):
+                    ), torch.set_grad_enabled(not is_heldout):
                         output_dict = self.model(scene_dict, mode="ttt")
                         loss = output_dict["kd_loss"]
+                    step_pred = output_dict["seg_logits"].argmax(dim=-1)
+                    intersection, union, _ = intersection_and_union_gpu(
+                        step_pred,
+                        scene_dict["segment"],
+                        self.cfg.data.num_classes,
+                        self.cfg.data.ignore_index,
+                    )
+                    valid = union > 0
+                    step_miou = (intersection[valid] / union[valid]).mean()
+                    if is_heldout:
+                        logger.info(
+                            f"TTT step {n_updates}: heldout_kd_loss = {loss.item():.4f}, "
+                            f"heldout_seg_loss = {output_dict['seg_loss'].item():.4f}, "
+                            f"heldout_mIoU = {step_miou.item():.4f}"
+                        )
+                        continue
 
                     if (
-                        i == 0
+                        n_updates == 0
                         and getattr(self.cfg, "ttt_reliability_enable", False)
                         and ttt_model.last_reliability_kd_stats is not None
                     ):
@@ -1951,7 +1973,11 @@ class SemSegTTTKDTester(TesterBase):
                             stats["reliability_mean"].item(),
                         )
                     
-                    print(f'TTT step {i + 1}: kd_loss = {loss.item():.4f}')
+                    logger.info(
+                        f"TTT step {n_updates + 1}: kd_loss = {loss.item():.4f}, "
+                        f"seg_loss = {output_dict['seg_loss'].item():.4f}, "
+                        f"mIoU = {step_miou.item():.4f}"
+                    )
 
                     self.optimizer.zero_grad()
                     if self.cfg.enable_amp:
@@ -1970,6 +1996,7 @@ class SemSegTTTKDTester(TesterBase):
                                 self.model.parameters(), self.cfg.clip_grad
                             )
                         self.optimizer.step()
+                    n_updates += 1
 
                     if self.cfg.empty_cache:
                         torch.cuda.empty_cache()
