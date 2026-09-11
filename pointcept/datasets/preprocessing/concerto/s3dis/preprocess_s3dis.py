@@ -33,6 +33,34 @@ except ImportError:
 
 area_mesh_dict = {}
 
+# Area 5b -> Area 5a in the original mesh coordinate convention.
+AREA_5B_TO_AREA_5A = np.array(
+    [
+        [0, 0, -1, -4.09703582],
+        [0, 1, 0, 0],
+        [1, 0, 0, -6.22617759],
+        [0, 0, 0, 1],
+    ],
+    dtype=np.float64,
+)
+MESH_TO_POINTCLOUD = np.array(
+    [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]],
+    dtype=np.float64,
+)
+
+
+def align_camera_extrinsic(rt_matrix, pose_path):
+    """Return world-to-camera in the combined, unrotated point-cloud frame."""
+    extrinsic = np.eye(4)
+    extrinsic[:3, :] = rt_matrix
+    # Select per camera: a combined Area 5 room can contain both source areas.
+    if Path(pose_path).parents[2].name == "area_5b":
+        alignment = MESH_TO_POINTCLOUD @ AREA_5B_TO_AREA_5A @ np.linalg.inv(
+            MESH_TO_POINTCLOUD
+        )
+        extrinsic = extrinsic @ np.linalg.inv(alignment)
+    return extrinsic
+
 
 def correspondenceGet(mesh, K, T, img_size, coords_gt):
     height, width = img_size
@@ -63,6 +91,7 @@ def correspondenceSave(mesh, output_dir, img_size, coords_gt, Ks, Ts):
     (output_dir / "correspondence").mkdir(exist_ok=True)
     Ks = Ks[:, :3, :3]
     coords_gt_ = coords_gt
+    tree = cKDTree(coords_gt_)
     pixels_ = []
     coords_ = []
     index_gt = [
@@ -79,8 +108,9 @@ def correspondenceSave(mesh, output_dir, img_size, coords_gt, Ks, Ts):
             pixels_ = coord_dict["pixel"]
             coords_ = coord_dict["coord"]
 
-            tree = cKDTree(coords_gt_)
-            dis, idx = tree.query(coords_, k=1)
+            # Matches farther than 1 cm are discarded below. Bound the search
+            # to avoid expensive nearest-point queries outside the scanned room.
+            dis, idx = tree.query(coords_, k=1, distance_upper_bound=0.01)
             idx_valid = idx[dis < 0.01]
             pixels_valid = pixels_[dis < 0.01]
             correspondences = np.hstack((pixels_valid, idx_valid.reshape(-1, 1)))
@@ -167,9 +197,7 @@ def parse_room(
         room_mesh = (
             area_mesh_dict[os.path.dirname(room)]
             .crop(bbox)
-            .transform(
-                np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
-            )
+            .transform(MESH_TO_POINTCLOUD)
         )
         vertices = np.array(room_mesh.vertices)
         faces = np.array(room_mesh.triangles)
@@ -284,8 +312,7 @@ def parse_room(
                 data = json.load(f)
             k_matrix = np.array(data["camera_k_matrix"])
             rt_matrix = np.array(data["camera_rt_matrix"])
-            T_matrix = np.eye(4)
-            T_matrix[:3, :] = rt_matrix
+            T_matrix = align_camera_extrinsic(rt_matrix, posepath)
             Ks.append(k_matrix)
             Ts.append(np.linalg.inv(T_matrix))
             np.save(os.path.join(Ks_output_path, f"{id}.npy"), k_matrix)
@@ -370,6 +397,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--rgb_gap",
+        type=int,
         default=5,
         help="gap of rgb (optional)",
     )
@@ -438,28 +466,20 @@ if __name__ == "__main__":
                 mesh_b = open3d.io.read_triangle_mesh(mesh_b_dir)
                 mesh_b.triangle_uvs.clear()
                 # trimesh_mesh_b = trimesh.load(mesh_b_dir, process=False)
-                mesh_b = mesh_b.transform(
-                    np.array(
-                        [
-                            [0, 0, -1, -4.09703582],
-                            [0, 1, 0, 0],
-                            [1, 0, 0, -6.22617759],
-                            [0, 0, 0, 1],
-                        ]
-                    )
-                )
+                mesh_b = mesh_b.transform(AREA_5B_TO_AREA_5A)
                 mesh = mesh_a + mesh_b
                 # trimesh_mesh = trimesh_mesh_a +trimesh_mesh_b
             area_mesh_dict[split] = mesh
             # trimesh_area_mesh_dict[split] = trimesh_mesh
             print(f"{split} mesh is loaded")
 
-    room_list_list = np.array_split(room_list, args.num_workers)
-    room_list_ = room_list_list[args.thread_id]
+    room_indices = np.array_split(np.arange(len(room_list)), args.num_workers)[
+        args.thread_id
+    ]
 
-    for i in range(len(room_list_)):
+    for i in room_indices:
         parse_room(
-            room_list_[i],
+            room_list[i],
             angle_list[i],
             args.rgb_gap,
             args.raw_root,

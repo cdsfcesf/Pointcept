@@ -11,6 +11,7 @@ import os
 import time
 import numpy as np
 from collections import OrderedDict
+from collections.abc import Mapping
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
@@ -55,7 +56,74 @@ import pandas as pd
 TESTERS = Registry("testers")
 
 
+def map_labels(labels, mapping=None, default_label=-1):
+    """Map a NumPy array or tensor, preserving its shape, dtype and device.
+
+    ``mapping`` is a source-to-target dictionary or a lookup sequence indexed
+    by source ID. None leaves labels unchanged. Unlisted IDs use default_label.
+    """
+    if mapping is None:
+        return labels
+    result = (
+        torch.full_like(labels, default_label)
+        if isinstance(labels, torch.Tensor)
+        else np.full_like(labels, default_label)
+    )
+    pairs = mapping.items() if isinstance(mapping, Mapping) else enumerate(mapping)
+    for source, target in pairs:
+        result[labels == int(source)] = int(target)
+    return result
+
+
 class TesterBase:
+    @property
+    def n_target_classes(self):
+        return self.cfg.data.get("n_target_classes", self.cfg.data.num_classes)
+
+    @property
+    def prediction_mapping(self):
+        mapping = self.cfg.data.get("prediction_mapping", None)
+        # Compatibility with existing data.test_cfg.class_mapping configs.
+        if mapping is None:
+            mapping = self.cfg.data.get("test_cfg", {}).get("class_mapping", None)
+        if mapping is None:
+            return None
+        pairs = mapping.items() if isinstance(mapping, Mapping) else enumerate(mapping)
+        mapping = {int(source): int(target) for source, target in pairs}
+        if any(target != self.cfg.data.ignore_index and
+               not 0 <= target < self.n_target_classes for target in mapping.values()):
+            raise ValueError("Prediction mapping contains an invalid target class ID")
+        return mapping
+
+    @property
+    def eval_class_ids(self):
+        mapping = self.prediction_mapping
+        if mapping is None:
+            return list(range(self.n_target_classes))
+        classes = sorted({target for target in mapping.values() if target >= 0})
+        if not classes:
+            raise ValueError("Prediction mapping must contain at least one target class")
+        return classes
+
+    def mean_over_classes(self, values):
+        # Select classes only after IoU has been computed against raw labels.
+        return values[self.eval_class_ids].mean()
+
+    def convert_model_prediction(self, pred):
+        return map_labels(pred, self.prediction_mapping, self.cfg.data.ignore_index)
+
+    def convert_segment(self, segment):
+        """Derive target-to-model labels for diagnostic segmentation loss."""
+        mapping = self.prediction_mapping
+        if mapping is None:
+            return segment
+        inverse = {}
+        for source, target in mapping.items():
+            if target >= 0:
+                # Many-to-one predictions have no unique diagnostic target.
+                inverse[target] = source if target not in inverse else self.cfg.data.ignore_index
+        return map_labels(segment, inverse, self.cfg.data.ignore_index)
+
     def __init__(self, cfg, model=None, test_loader=None, verbose=False) -> None:
         torch.multiprocessing.set_sharing_strategy("file_system")
         self.logger = get_root_logger(
@@ -307,36 +375,10 @@ class SemSegTester(TesterBase):
                 )
             
             pred_origin = pred.copy()
-            if hasattr(self.cfg.data, 'test_cfg') and self.cfg.data.test_cfg.class_mapping is not None:
-                assert len(self.cfg.data.test_cfg.class_mapping) == self.trainer.cfg.data.num_classes
-                for src_class, tar_class in enumerate(self.cfg.data.test_cfg.class_mapping):
-                    pred[pred == src_class] = tar_class
-
-            ### ADD
-            def convert_labels(scannet_output, scannet_to_target, default_label):
-                output = np.full_like(scannet_output, default_label)
-                for scannet_label, target_label in scannet_to_target.items():
-                    # Set the corresponding S3DIS label where the ScanNet label matches
-                    output[scannet_output == scannet_label] = target_label
-                return output
-            
-            if self.cfg.data.test.type == "S3DISDataset" and False:
-                # ScanNet to S3DIS mapping
-                scannet_to_s3dis = {
-                    0: 2,   # wall
-                    1: 1,   # floor
-                    4: 8,   # chair
-                    5: 9,   # sofa
-                    6: 7,   # table
-                    7: 6,   # door
-                    9: 10,  # bookshelf -> bookcase
-                    8: 5,   # window
-                }
-                pred = convert_labels(pred, scannet_to_s3dis, default_label=12)
-            ### ADD DONE
+            pred = self.convert_model_prediction(pred)
 
             intersection, union, target = intersection_and_union(
-                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+                pred, segment, self.n_target_classes, self.cfg.data.ignore_index
             )
             # intersection, union, target = intersection_and_union_topk(
             #     pred, topk_pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
@@ -355,17 +397,25 @@ class SemSegTester(TesterBase):
 
             mask = union != 0
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[mask])
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[mask])
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
 
             if self.cfg.data.test.type == "S3DISDataset" and False:
                 # only test on s3dis
-                categories = [1,2,5,6,7,8,9,10]
+                categories = self.eval_class_ids if self.prediction_mapping is not None else [1,2,5,6,7,8,9,10]
                 selected_classes = [
                     i for i in categories if union[i] != 0
                 ]
                 iou_class = intersection / (union + 1e-10)
-                iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                iou = (
+                    self.mean_over_classes(iou_class)
+                    if self.prediction_mapping is not None
+                    else np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                )
                 acc = sum(intersection) / (sum(target) + 1e-10)
                 m_iou = np.mean(intersection_meter.sum[categories] / (union_meter.sum[categories] + 1e-10))
                 m_acc = np.mean(intersection_meter.sum[categories] / (target_meter.sum[categories] + 1e-10))
@@ -375,8 +425,8 @@ class SemSegTester(TesterBase):
             #     m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
 
             else:
-                m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
-                m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
+                m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
+                m_acc = self.mean_over_classes(intersection_meter.sum / (target_meter.sum + 1e-10))
 
             batch_time.update(time.time() - start)
             logger.info(
@@ -438,8 +488,8 @@ class SemSegTester(TesterBase):
                 mAcc = np.mean(accuracy_class[cls_filter])
                 allAcc = sum(intersection[cls_filter]) / (sum(target[cls_filter]) + 1e-10)
             else:
-                mIoU = np.mean(iou_class)
-                mAcc = np.mean(accuracy_class)
+                mIoU = self.mean_over_classes(iou_class)
+                mAcc = self.mean_over_classes(accuracy_class)
                 allAcc = sum(intersection) / (sum(target) + 1e-10)
 
             logger.info(
@@ -447,7 +497,7 @@ class SemSegTester(TesterBase):
                     mIoU, mAcc, allAcc
                 )
             )
-            for i in range(self.cfg.data.num_classes):
+            for i in self.eval_class_ids:
                 logger.info(
                     "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
                         idx=i,
@@ -1935,17 +1985,27 @@ class SemSegTTTKDTester(TesterBase):
                     with auto_cast(
                         enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
                     ), torch.set_grad_enabled(not is_heldout):
-                        output_dict = self.model(scene_dict, mode="ttt")
+                        output_dict = self.model(
+                            scene_dict,
+                            mode="ttt",
+                            alternate_segment=self.convert_segment(scene_dict["segment"]),
+                        )
                         loss = output_dict["kd_loss"]
-                    step_pred = output_dict["seg_logits"].argmax(dim=-1)
+                    step_pred = self.convert_model_prediction(
+                        output_dict["seg_logits"].argmax(dim=-1)
+                    )
                     intersection, union, _ = intersection_and_union_gpu(
                         step_pred,
                         scene_dict["segment"],
-                        self.cfg.data.num_classes,
+                        self.n_target_classes,
                         self.cfg.data.ignore_index,
                     )
                     valid = union > 0
-                    step_miou = (intersection[valid] / union[valid]).mean()
+                    step_miou = (
+                        self.mean_over_classes(intersection / (union + 1e-10))
+                        if self.prediction_mapping is not None
+                        else (intersection[valid] / union[valid]).mean()
+                    )
                     if is_heldout:
                         logger.info(
                             f"TTT step {n_updates}: heldout_kd_loss = {loss.item():.4f}, "
@@ -2015,7 +2075,10 @@ class SemSegTTTKDTester(TesterBase):
                 self.model.load_state_dict(model_initial_state)
 
             intersection, union, target = intersection_and_union(
-                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+                self.convert_model_prediction(pred),
+                segment,
+                self.n_target_classes,
+                self.cfg.data.ignore_index,
             )
             intersection_meter.update(intersection)
             union_meter.update(union)
@@ -2026,10 +2089,14 @@ class SemSegTTTKDTester(TesterBase):
 
             mask = union != 0
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[mask])
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[mask])
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
-            m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
-            m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
+            m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
+            m_acc = self.mean_over_classes(intersection_meter.sum / (target_meter.sum + 1e-10))
 
             batch_time.update(time.time() - end)
             logger.info(
@@ -2067,15 +2134,15 @@ class SemSegTTTKDTester(TesterBase):
             target = np.sum([meters["target"] for _, meters in record.items()], axis=0)
             iou_class = intersection / (union + 1e-10)
             accuracy_class = intersection / (target + 1e-10)
-            mIoU = np.mean(iou_class)
-            mAcc = np.mean(accuracy_class)
+            mIoU = self.mean_over_classes(iou_class)
+            mAcc = self.mean_over_classes(accuracy_class)
             allAcc = sum(intersection) / (sum(target) + 1e-10)
             logger.info(
                 "Val result: mIoU/mAcc/allAcc {:.4f}/{:.4f}/{:.4f}".format(
                     mIoU, mAcc, allAcc
                 )
             )
-            for i in range(self.cfg.data.num_classes):
+            for i in self.eval_class_ids:
                 logger.info(
                     "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
                         idx=i,
@@ -2106,12 +2173,18 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
 
         self.model.eval()
         self.model.apply(self._freeze_bn_stats)
+        alternate_segment = (
+            self.convert_segment(input_dict["segment"])
+            if "segment" in input_dict else None
+        )
         last_loss = None
         for _ in range(self.cfg.TTT_step):
             with auto_cast(
                 enabled=self.cfg.enable_amp, dtype=AMP_DTYPE[self.cfg.amp_dtype]
             ):
-                output_dict = self.model(input_dict, mode="ttt")
+                output_dict = self.model(
+                    input_dict, mode="ttt", alternate_segment=alternate_segment
+                )
                 loss = output_dict["kd_loss"]
 
             self.optimizer.zero_grad()
@@ -2134,7 +2207,7 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
             last_loss = loss.detach()
 
         with torch.no_grad():
-            output_dict = self.model(input_dict)
+            output_dict = self.model(input_dict, alternate_segment=alternate_segment)
             pred_part = output_dict["seg_logits"]
             if not getattr(self.cfg, "ttt_fragment_accumulate_logits", True):
                 pred_part = F.softmax(pred_part, -1)
@@ -2268,7 +2341,10 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
                 np.save(pred_save_path, pred)
 
             intersection, union, target = intersection_and_union(
-                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+                self.convert_model_prediction(pred),
+                segment,
+                self.n_target_classes,
+                self.cfg.data.ignore_index,
             )
             intersection_meter.update(intersection)
             union_meter.update(union)
@@ -2278,10 +2354,14 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
             )
 
             mask = union != 0
-            iou = np.mean((intersection / (union + 1e-10))[mask])
+            iou = (
+                self.mean_over_classes(intersection / (union + 1e-10))
+                if self.prediction_mapping is not None
+                else np.mean((intersection / (union + 1e-10))[mask])
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
-            m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
-            m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
+            m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
+            m_acc = self.mean_over_classes(intersection_meter.sum / (target_meter.sum + 1e-10))
             batch_time.update(time.time() - end)
             logger.info(
                 "Fragment-TTT-KD: %s [%d/%d] Batch %.3f (%.3f) "
@@ -2313,8 +2393,8 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
             target = np.sum([meters["target"] for meters in record.values()], axis=0)
             iou_class = intersection / (union + 1e-10)
             accuracy_class = intersection / (target + 1e-10)
-            m_iou = np.mean(iou_class)
-            m_acc = np.mean(accuracy_class)
+            m_iou = self.mean_over_classes(iou_class)
+            m_acc = self.mean_over_classes(accuracy_class)
             all_acc = sum(intersection) / (sum(target) + 1e-10)
             logger.info(
                 "Val result: mIoU/mAcc/allAcc %.4f/%.4f/%.4f",
@@ -2322,7 +2402,7 @@ class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
                 m_acc,
                 all_acc,
             )
-            for class_idx in range(self.cfg.data.num_classes):
+            for class_idx in self.eval_class_ids:
                 logger.info(
                     "Class_%d - %s Result: iou/accuracy %.4f/%.4f",
                     class_idx,
@@ -2677,7 +2757,7 @@ class SemSegTrainingTester(TesterBase):
             pred = self.convert_model_prediction(pred)
             
             intersection, union, target = intersection_and_union(
-                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+                pred, segment, self.n_target_classes, self.cfg.data.ignore_index
             )
             intersection_meter.update(intersection)
             union_meter.update(union)
@@ -2688,12 +2768,16 @@ class SemSegTrainingTester(TesterBase):
 
             if self.cfg.data.test.type == "S3DISDataset":
                 # only test on s3dis
-                categories = [1,2,5,6,7,8,9,10]
+                categories = self.eval_class_ids if self.prediction_mapping is not None else [1,2,5,6,7,8,9,10]
                 selected_classes = [
                     i for i in categories if union[i] != 0
                 ]
                 iou_class = intersection / (union + 1e-10)
-                iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                iou = (
+                    self.mean_over_classes(iou_class)
+                    if self.prediction_mapping is not None
+                    else np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                )
                 acc = sum(intersection) / (sum(target) + 1e-10)
                 m_iou = np.mean(intersection_meter.sum[categories] / (union_meter.sum[categories] + 1e-10))
 
@@ -2749,9 +2833,13 @@ class SemSegTrainingTester(TesterBase):
             else:
                 mask = union != 0
                 iou_class = intersection / (union + 1e-10)
-                iou = np.mean(iou_class[mask])
+                iou = (
+                    self.mean_over_classes(iou_class)
+                    if self.prediction_mapping is not None
+                    else np.mean(iou_class[mask])
+                )
                 acc = sum(intersection) / (sum(target) + 1e-10)
-                m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
+                m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
             
             # m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
 
@@ -2821,8 +2909,8 @@ class SemSegTrainingTester(TesterBase):
 
             iou_class = intersection / (union + 1e-10)
             accuracy_class = intersection / (target + 1e-10)
-            mIoU = np.mean(iou_class)
-            mAcc = np.mean(accuracy_class)
+            mIoU = self.mean_over_classes(iou_class)
+            mAcc = self.mean_over_classes(accuracy_class)
             allAcc = sum(intersection) / (sum(target) + 1e-10)
 
             logger.info(
@@ -2831,7 +2919,7 @@ class SemSegTrainingTester(TesterBase):
                 )
             )
 
-            for i in range(self.cfg.data.num_classes):
+            for i in self.eval_class_ids:
                 logger.info(
                     "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
                         idx=i,
@@ -2942,7 +3030,7 @@ class SemSegTrainingTester(TesterBase):
         pred = self.convert_model_prediction(pred)
 
         intersection, union, target = intersection_and_union(
-            pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+            pred, segment, self.n_target_classes, self.cfg.data.ignore_index
         )
 
         # if self.cfg.data.test.type == "S3DISDataset":
@@ -2997,13 +3085,21 @@ class SemSegTrainingTester(TesterBase):
                 c for c in categories if union[c] != 0
             ]
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
 
         else:
             mask = union != 0
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[mask])
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[mask])
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
         
         return iou, acc
@@ -3019,19 +3115,23 @@ class SemSegTrainingTester(TesterBase):
                 output[scannet_output == scannet_label] = target_label
             return output
         
-        if self.cfg.data.test.type == "S3DISDataset":
+        if self.prediction_mapping is not None:
+            return super().convert_model_prediction(pred)
+
+        # Original cross-dataset mappings retained below for reference.
+        # if self.cfg.data.test.type == "S3DISDataset":
             # ScanNet to S3DIS mapping
-            scannet_to_s3dis = {
-                0: 2,   # wall
-                1: 1,   # floor
-                4: 8,   # chair
-                5: 9,   # sofa
-                6: 7,   # table
-                7: 6,   # door
-                9: 10,  # bookshelf -> bookcase
-                8: 5,   # window
-            }
-            pred = convert_labels(pred, scannet_to_s3dis, default_label=12)
+            # scannet_to_s3dis = {
+                # 0: 2,   # wall
+                # 1: 1,   # floor
+                # 4: 8,   # chair
+                # 5: 9,   # sofa
+                # 6: 7,   # table
+                # 7: 6,   # door
+                # 9: 10,  # bookshelf -> bookcase
+                # 8: 5,   # window
+            # }
+            # pred = convert_labels(pred, scannet_to_s3dis, default_label=12)
 
         # elif self.cfg.data.test.type == "Matterport3DDataset":
         #     # ScanNet to matterport3d mapping (almost identical)
@@ -3105,24 +3205,25 @@ class SemSegTrainingTester(TesterBase):
             pred = convert_labels(pred, scannet_to_bimnet, default_label=13)
         return pred
 
+
     def convert_segment(self, segment: torch.tensor) -> torch.tensor:
         # return segment
     
-        if self.cfg.data.test.type == "S3DISDataset":
+        # if self.cfg.data.test.type == "S3DISDataset":
             # ScanNet to S3DIS mapping
-            scannet_to_s3dis = {
-                0: 2,   # wall
-                1: 1,   # floor
-                4: 8,   # chair
-                5: 9,   # sofa
-                6: 7,   # table
-                7: 6,   # door
-                9: 10,  # bookshelf -> bookcase
-                8: 5,   # window
-            }
-            segment_scannet = torch.full_like(segment, -1)
-            for scannet_label, s3dis_label in scannet_to_s3dis.items():
-                segment_scannet[segment == s3dis_label] = scannet_label
+            # scannet_to_s3dis = {
+                # 0: 2,   # wall
+                # 1: 1,   # floor
+                # 4: 8,   # chair
+                # 5: 9,   # sofa
+                # 6: 7,   # table
+                # 7: 6,   # door
+                # 9: 10,  # bookshelf -> bookcase
+                # 8: 5,   # window
+            # }
+            # segment_scannet = torch.full_like(segment, -1)
+            # for scannet_label, s3dis_label in scannet_to_s3dis.items():
+                # segment_scannet[segment == s3dis_label] = scannet_label
 
         # elif self.cfg.data.test.type == "Matterport3DDataset":
         #     # ScanNet to matterport3d mapping (almost identical)
@@ -3186,9 +3287,9 @@ class SemSegTrainingTester(TesterBase):
         #     for scannet_label, cbims_label in scannet_to_cbims.items():
         #         segment_scannet[segment == cbims_label] = scannet_label
 
-        else:
+        # else:
             # WARNING: shallow copy should be enough
-            segment_scannet = segment
+            # segment_scannet = segment
 
         # if self.cfg.data.test.type == "BIMNetDataset":
         #     scannet_to_bimnet = {
@@ -3215,8 +3316,9 @@ class SemSegTrainingTester(TesterBase):
         #     # WARNING: shallow copy should be enough
         #     segment_scannet = segment
 
-        return segment_scannet
-    
+        # return segment_scannet
+
+        return super().convert_segment(segment)
 
     def inference_fragment(self, fragment_list, n_points):
         """
@@ -3597,7 +3699,7 @@ class SemSegTrainingTesterV2(TesterBase):
             pred = self.convert_model_prediction(pred)
             
             intersection, union, target = intersection_and_union(
-                pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+                pred, segment, self.n_target_classes, self.cfg.data.ignore_index
             )
             intersection_meter.update(intersection)
             union_meter.update(union)
@@ -3608,12 +3710,16 @@ class SemSegTrainingTesterV2(TesterBase):
 
             if self.cfg.data.test.type == "S3DISDataset":
                 # only test on s3dis
-                categories = [1,2,5,6,7,8,9,10]
+                categories = self.eval_class_ids if self.prediction_mapping is not None else [1,2,5,6,7,8,9,10]
                 selected_classes = [
                     i for i in categories if union[i] != 0
                 ]
                 iou_class = intersection / (union + 1e-10)
-                iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                iou = (
+                    self.mean_over_classes(iou_class)
+                    if self.prediction_mapping is not None
+                    else np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+                )
                 acc = sum(intersection) / (sum(target) + 1e-10)
                 m_iou = np.mean(intersection_meter.sum[categories] / (union_meter.sum[categories] + 1e-10))
 
@@ -3669,9 +3775,13 @@ class SemSegTrainingTesterV2(TesterBase):
             else:
                 mask = union != 0
                 iou_class = intersection / (union + 1e-10)
-                iou = np.mean(iou_class[mask])
+                iou = (
+                    self.mean_over_classes(iou_class)
+                    if self.prediction_mapping is not None
+                    else np.mean(iou_class[mask])
+                )
                 acc = sum(intersection) / (sum(target) + 1e-10)
-                m_iou = np.mean(intersection_meter.sum / (union_meter.sum + 1e-10))
+                m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
             
             # m_acc = np.mean(intersection_meter.sum / (target_meter.sum + 1e-10))
 
@@ -3727,8 +3837,8 @@ class SemSegTrainingTesterV2(TesterBase):
 
             iou_class = intersection / (union + 1e-10)
             accuracy_class = intersection / (target + 1e-10)
-            mIoU = np.mean(iou_class)
-            mAcc = np.mean(accuracy_class)
+            mIoU = self.mean_over_classes(iou_class)
+            mAcc = self.mean_over_classes(accuracy_class)
             allAcc = sum(intersection) / (sum(target) + 1e-10)
 
             logger.info(
@@ -3737,7 +3847,7 @@ class SemSegTrainingTesterV2(TesterBase):
                 )
             )
 
-            for i in range(self.cfg.data.num_classes):
+            for i in self.eval_class_ids:
                 logger.info(
                     "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
                         idx=i,
@@ -3848,7 +3958,7 @@ class SemSegTrainingTesterV2(TesterBase):
         pred = self.convert_model_prediction(pred)
 
         intersection, union, target = intersection_and_union(
-            pred, segment, self.cfg.data.num_classes, self.cfg.data.ignore_index
+            pred, segment, self.n_target_classes, self.cfg.data.ignore_index
         )
 
         # if self.cfg.data.test.type == "S3DISDataset":
@@ -3903,13 +4013,21 @@ class SemSegTrainingTesterV2(TesterBase):
                 c for c in categories if union[c] != 0
             ]
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[selected_classes]) if len(selected_classes) > 0 else 0.0
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
 
         else:
             mask = union != 0
             iou_class = intersection / (union + 1e-10)
-            iou = np.mean(iou_class[mask])
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[mask])
+            )
             acc = sum(intersection) / (sum(target) + 1e-10)
         
         return iou, acc
@@ -3925,19 +4043,23 @@ class SemSegTrainingTesterV2(TesterBase):
                 output[scannet_output == scannet_label] = target_label
             return output
         
-        if self.cfg.data.test.type == "S3DISDataset":
+        if self.prediction_mapping is not None:
+            return super().convert_model_prediction(pred)
+
+        # Original cross-dataset mappings retained below for reference.
+        # if self.cfg.data.test.type == "S3DISDataset":
             # ScanNet to S3DIS mapping
-            scannet_to_s3dis = {
-                0: 2,   # wall
-                1: 1,   # floor
-                4: 8,   # chair
-                5: 9,   # sofa
-                6: 7,   # table
-                7: 6,   # door
-                9: 10,  # bookshelf -> bookcase
-                8: 5,   # window
-            }
-            pred = convert_labels(pred, scannet_to_s3dis, default_label=12)
+            # scannet_to_s3dis = {
+                # 0: 2,   # wall
+                # 1: 1,   # floor
+                # 4: 8,   # chair
+                # 5: 9,   # sofa
+                # 6: 7,   # table
+                # 7: 6,   # door
+                # 9: 10,  # bookshelf -> bookcase
+                # 8: 5,   # window
+            # }
+            # pred = convert_labels(pred, scannet_to_s3dis, default_label=12)
 
         # elif self.cfg.data.test.type == "Matterport3DDataset":
         #     # ScanNet to matterport3d mapping (almost identical)
@@ -4011,24 +4133,25 @@ class SemSegTrainingTesterV2(TesterBase):
             pred = convert_labels(pred, scannet_to_bimnet, default_label=13)
         return pred
 
+
     def convert_segment(self, segment: torch.tensor) -> torch.tensor:
         # return segment
     
-        if self.cfg.data.test.type == "S3DISDataset":
+        # if self.cfg.data.test.type == "S3DISDataset":
             # ScanNet to S3DIS mapping
-            scannet_to_s3dis = {
-                0: 2,   # wall
-                1: 1,   # floor
-                4: 8,   # chair
-                5: 9,   # sofa
-                6: 7,   # table
-                7: 6,   # door
-                9: 10,  # bookshelf -> bookcase
-                8: 5,   # window
-            }
-            segment_scannet = torch.full_like(segment, -1)
-            for scannet_label, s3dis_label in scannet_to_s3dis.items():
-                segment_scannet[segment == s3dis_label] = scannet_label
+            # scannet_to_s3dis = {
+                # 0: 2,   # wall
+                # 1: 1,   # floor
+                # 4: 8,   # chair
+                # 5: 9,   # sofa
+                # 6: 7,   # table
+                # 7: 6,   # door
+                # 9: 10,  # bookshelf -> bookcase
+                # 8: 5,   # window
+            # }
+            # segment_scannet = torch.full_like(segment, -1)
+            # for scannet_label, s3dis_label in scannet_to_s3dis.items():
+                # segment_scannet[segment == s3dis_label] = scannet_label
 
         # elif self.cfg.data.test.type == "Matterport3DDataset":
         #     # ScanNet to matterport3d mapping (almost identical)
@@ -4092,9 +4215,9 @@ class SemSegTrainingTesterV2(TesterBase):
         #     for scannet_label, cbims_label in scannet_to_cbims.items():
         #         segment_scannet[segment == cbims_label] = scannet_label
 
-        else:
+        # else:
             # WARNING: shallow copy should be enough
-            segment_scannet = segment
+            # segment_scannet = segment
 
         # if self.cfg.data.test.type == "BIMNetDataset":
         #     scannet_to_bimnet = {
@@ -4121,8 +4244,9 @@ class SemSegTrainingTesterV2(TesterBase):
         #     # WARNING: shallow copy should be enough
         #     segment_scannet = segment
 
-        return segment_scannet
-    
+        # return segment_scannet
+
+        return super().convert_segment(segment)
 
     def inference_fragment(self, fragment_list, n_points):
         """

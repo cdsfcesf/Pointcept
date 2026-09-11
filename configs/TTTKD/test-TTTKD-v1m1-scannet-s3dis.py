@@ -5,25 +5,34 @@ seed = 2025
 
 # batch_size = 24
 # num_worker = 48
-batch_size = 16
-num_worker = 32
+batch_size = 12
+num_worker = 24
 # batch_size = 2
 # num_worker = 4
-epoch = 600
+epoch = 800
 eval_epoch = 100
-clip_grad = 3.0
+clip_grad = None
 sync_bn = False
 enable_amp = True
-amp_dtype = "bfloat16"
+amp_dtype = "float16"
 empty_cache = False
 find_unused_parameters = False
-mix_prob = 0
-naive_test_mode = True
+mix_prob = 0.8
+naive_test_mode = False
 
-TTT_step = 100
-points_num = 102400
-# test = dict(type="SemSegTTTKDTester", verbose=True)
-test = dict(type="SemSegTester", verbose=True)
+TTT_step = 400
+TTT_points_num = 204800
+# TTT_points_num = 10000000
+TTT_crop_num = 1
+TTT_kmeans_sample_size = 3000
+ttt_reliability_enable = False
+ttt_reliability_diagnostics = True
+ttt_reliability_sample_points = 16384
+ttt_reliability_hist_bins = 10
+ttt_reliability_multi_view_only = True
+ttt_heldout_scenes = 2
+test = dict(type="SemSegTTTKDTester", verbose=True)
+# test = dict(type="SemSegTester", verbose=True)
 train = dict(type="DefaultTrainer")
 
 crop_h = 518
@@ -64,11 +73,11 @@ model = dict(
         enable_flash=True,
         upcast_attention=False,
         upcast_softmax=False,
-        traceable=True,
-        # traceable=False,
+        traceable=False,
+        # traceable=True,
         mask_token=False,
-        enc_mode=True,
-        # enc_mode=False,
+        enc_mode=False,
+        # enc_mode=True,
         freeze_encoder=False,
     ),
     backbone_out_channels=64,
@@ -94,7 +103,7 @@ model = dict(
 )
 
 # Joint training optimizer.
-optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.02)
+optimizer = dict(type="AdamW", lr=0.002, weight_decay=0.05)
 scheduler = dict(
     type="OneCycleLR",
     max_lr=[0.006, 0.0006],
@@ -111,14 +120,29 @@ param_dicts = [dict(keyword="block", lr=0.0002)]
 ttt_optimizer = dict(type="SGD", lr=1.0, momentum=0.0, weight_decay=0.0)
 ttt_param_dicts = [dict(keyword="backbone", lr=1.0, weight_decay=0.0)]
 
-dataset_type = "S3DISDataset"
-data_root = "data/s3dis"
-preprocessed_root = "data/concerto_scannet/images_preprocessed"
+dataset_type = "S3DISPreprocessedImagePointDataset"
+data_root = "data/concerto_s3dis"
+preprocessed_root = "data/concerto_s3dis/images_preprocessed"
+split_root = "data/concerto_s3dis/splits"
+
+# ScanNet model predictions -> original S3DIS label IDs.
+scannet_to_s3dis = {
+    0: 2,   # wall
+    1: 1,   # floor
+    4: 8,   # chair
+    5: 9,   # sofa
+    6: 7,   # table
+    7: 6,   # door
+    9: 10,  # bookshelf -> bookcase
+    8: 5,   # window
+}
 
 data = dict(
     num_classes=13,
     num_pred_classes=20,
     ignore_index=-1,
+    prediction_mapping=scannet_to_s3dis,
+    n_target_classes=13,
     names=[
         "ceiling",
         "floor",
@@ -223,12 +247,14 @@ data = dict(
                 },
             ),
             dict(type="CenterShift", apply_z=True),
+            dict(type="Copy", keys_dict={"segment": "origin_segment"}),
             dict(
                 type="GridSample",
                 grid_size=0.02,
                 hash_type="fnv",
                 mode="train",
                 return_grid_coord=True,
+                return_inverse=True,
             ),
             dict(type="CenterShift", apply_z=False),
             dict(type="NormalizeColor"),
@@ -239,6 +265,8 @@ data = dict(
                     "coord",
                     "grid_coord",
                     "segment",
+                    "origin_segment",
+                    "inverse",
                 ),
                 offset_keys_dict=dict(offset="coord"),
                 feat_keys=("coord", "color", "normal"),
@@ -250,28 +278,37 @@ data = dict(
         type=dataset_type,
         split="Area_5",
         data_root=data_root,
-        # preprocessed_root=preprocessed_root,
-        # if_img=True,
-        # image_feature_dim=1024,
-        # crop_h=crop_h,
-        # crop_w=crop_w,
-        # patch_size=patch_size,
+        split_root=split_root,
+        preprocessed_root=preprocessed_root,
+        if_img=True,
+        image_feature_dim=1024,
+        crop_h=crop_h,
+        crop_w=crop_w,
+        patch_size=patch_size,
         transform=[
-            # dict(
-            #     type="Update",
-            #     keys_dict={
-            #         "index_valid_keys": (
-            #             "coord",
-            #             "color",
-            #             "normal",
-            #             "segment",
-            #             "instance",
-            #             "correspondence",
-            #         )
-            #     },
-            # ),
+            dict(
+                type="Update",
+                keys_dict={
+                    "index_valid_keys": (
+                        "coord",
+                        "color",
+                        "normal",
+                        "segment",
+                        "instance",
+                        "correspondence",
+                    )
+                },
+            ),
             dict(type="CenterShift", apply_z=True),
             dict(type="NormalizeColor"),
+            dict(type="Copy", keys_dict={"segment": "origin_segment"}),
+            dict(
+                type="GridSample",
+                grid_size=0.01,
+                hash_type="fnv",
+                mode="train",
+                return_inverse=True,
+            ),
         ],
         test_mode=True,
         test_cfg=dict(
@@ -283,67 +320,257 @@ data = dict(
                 return_grid_coord=True,
             ),
             crop=None,
-            # scene_transform=[
-            #     dict(
-            #         type="GridSample",
-            #         grid_size=0.02,
-            #         hash_type="fnv",
-            #         mode="train",
-            #         return_grid_coord=True,
-            #     ),
-            #     dict(type="SphereCrop", point_max=102400, mode="given"),
-            #     dict(type="CenterShift", apply_z=False),
-            #     dict(type="ToTensor"),
-            #     dict(
-            #         type="Collect",
-            #         keys=(
-            #             "coord",
-            #             "grid_coord",
-            #             "segment",
-            #             "feature2d",
-            #             "img_num",
-            #             "correspondence",
-            #         ),
-            #         offset_keys_dict=dict(offset="coord"),
-            #         feat_keys=("coord", "color", "normal"),
-            #     ),
-            # ],
+            scene_pre_transform=[
+                dict(
+                    type="GridSample",
+                    grid_size=0.02,
+                    hash_type="fnv",
+                    mode="train",
+                    return_grid_coord=True,
+                ),
+            ],
+            scene_crop=dict(
+                type="KMeansSphereCrop",
+                point_max=TTT_points_num,
+                num_crops=TTT_crop_num,
+                sample_size=TTT_kmeans_sample_size,
+            ),
+            scene_aug_transform=[
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[0],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[1 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[1],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[3 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[0],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[0.95, 0.95]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[1 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[0.95, 0.95]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[1],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[1.05, 1.05]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[3 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[1.05, 1.05]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(type="RandomFlip", p=1),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+                [
+                    dict(
+                        type="RandomRotateTargetAngle",
+                        angle=[3 / 2],
+                        axis="z",
+                        center=[0, 0, 0],
+                        p=1,
+                    ),
+                    dict(
+                        type="RandomScale",scale=[0.95, 0.95]
+                    ),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.02,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                ],
+            ],
+            scene_post_transform=[
+                dict(type="CenterShift", apply_z=False),
+                dict(type="ToTensor"),
+                dict(
+                    type="Collect",
+                    keys=(
+                        "coord",
+                        "grid_coord",
+                        "segment",
+                        "feature2d",
+                        "img_num",
+                        "correspondence",
+                    ),
+                    offset_keys_dict=dict(offset="coord"),
+                    feat_keys=("coord", "color", "normal"),
+                ),
+            ],
             post_transform=[
                 dict(type="CenterShift", apply_z=False),
                 dict(type="ToTensor"),
                 dict(
                     type="Collect",
                     keys=("coord", "grid_coord", "index"),
-                    # offset_keys_dict=dict(offset="coord"),
+                    offset_keys_dict=dict(offset="coord"),
                     feat_keys=("coord", "color", "normal"),
                 ),
             ],
             aug_transform=[
-                [dict(type="RandomScale", scale=[0.9, 0.9])],
-                [dict(type="RandomScale", scale=[0.95, 0.95])],
-                [dict(type="RandomScale", scale=[1, 1])],
-                [dict(type="RandomScale", scale=[1.05, 1.05])],
-                [dict(type="RandomScale", scale=[1.1, 1.1])],
+                [dict(type="RandomRotateTargetAngle", angle=[0], axis="z", center=[0, 0, 0], p=1)],
+                [dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1)],
+                [dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1)],
+                [dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1)],
                 [
-                    dict(type="RandomScale", scale=[0.9, 0.9]),
-                    dict(type="RandomFlip", p=1),
-                ],
-                [
+                    dict(type="RandomRotateTargetAngle", angle=[0], axis="z", center=[0, 0, 0], p=1),
                     dict(type="RandomScale", scale=[0.95, 0.95]),
-                    dict(type="RandomFlip", p=1),
                 ],
                 [
-                    dict(type="RandomScale", scale=[1, 1]),
-                    dict(type="RandomFlip", p=1),
+                    dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
                 ],
                 [
+                    dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[0.95, 0.95]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[0], axis="z", center=[0, 0, 0], p=1),
                     dict(type="RandomScale", scale=[1.05, 1.05]),
-                    dict(type="RandomFlip", p=1),
                 ],
                 [
-                    dict(type="RandomScale", scale=[1.1, 1.1]),
-                    dict(type="RandomFlip", p=1),
+                    dict(type="RandomRotateTargetAngle", angle=[1 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
                 ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[1], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [
+                    dict(type="RandomRotateTargetAngle", angle=[3 / 2], axis="z", center=[0, 0, 0], p=1),
+                    dict(type="RandomScale", scale=[1.05, 1.05]),
+                ],
+                [dict(type="RandomFlip", p=1)],
             ],
         ),
     ),
