@@ -87,6 +87,10 @@ data_root = "data/cbims"
 
 scale_factor = 0.5
 
+# Mapping is from the loader's 19 learning labels, not raw SemanticKITTI IDs.
+# Vehicles, people/riders, vegetation and trunks -> other; remaining points ignored.
+skitti_to_cbims = [17] * 8 + [-1] * 6 + [17, 17] + [-1] * 3
+
 data = dict(
     num_classes=18,
     ignore_index=-1,
@@ -96,53 +100,104 @@ data = dict(
         'lightingfixture', 'pipe', 'equipment', 'site', 'other'
     ],
     train=dict(
-        type=dataset_type,
-        # split='Part_1',
-        # split=('Part_1', 'moredata_border/BIMIT_Sample', 'moredata_border/MP_Sample_Point_Cloud'),
-        # split=('Part_1', 'moredata_border2/BIMIT_Sample', 'moredata_border2/MP_Sample_Point_Cloud', 'moredata_border2/A-040_lower', 'moredata_border2/A-040_upper'),
-        split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper'),
-        # split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper', 'moredata_border3/NavVis_sy_0.01'),
-        data_root=data_root,
-        transform=[
-            dict(type="RandomScale", scale=[scale_factor, scale_factor]),
-            dict(type="CenterShift", apply_z=True),
+        type="ConcatDataset",
+        # Interleave 9 CBIMS batches with 1 SemanticKITTI batch.
+        datasets=[
+            # CBIMS
             dict(
-                type="RandomDropout", dropout_ratio=0.2, dropout_application_ratio=1.0
+                type=dataset_type,
+                # split='Part_1',
+                # split=('Part_1', 'moredata_border/BIMIT_Sample', 'moredata_border/MP_Sample_Point_Cloud'),
+                # split=('Part_1', 'moredata_border2/BIMIT_Sample', 'moredata_border2/MP_Sample_Point_Cloud', 'moredata_border2/A-040_lower', 'moredata_border2/A-040_upper'),
+                split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper'),
+                # split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper', 'moredata_border3/NavVis_sy_0.01'),
+                data_root=data_root,
+                loop=9,
+                transform=[
+                    dict(type="RandomScale", scale=[scale_factor, scale_factor]),
+                    dict(type="CenterShift", apply_z=True),
+                    dict(
+                        type="RandomDropout", dropout_ratio=0.2, dropout_application_ratio=1.0
+                    ),
+                    # dict(type="RandomRotateTargetAngle", angle=(1/2, 1, 3/2), center=[0, 0, 0], axis="z", p=0.75),
+                    dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
+                    dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="x", p=0.5),
+                    dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="y", p=0.5),
+                    dict(type="RandomScale", scale=[0.9, 1.1]),
+                    # dict(type="RandomShift", shift=[0.2, 0.2, 0.2]),
+                    dict(type="RandomFlip", p=0.5),
+                    dict(type="RandomJitter", sigma=0.0025, clip=0.01),
+                    dict(type="ElasticDistortion", distortion_params=[[0.1, 0.2], [0.4, 0.8]]),
+                    dict(type="ChromaticAutoContrast", p=0.2, blend_factor=None),
+                    dict(type="ChromaticTranslation", p=0.95, ratio=0.05),
+                    dict(type="ChromaticJitter", p=0.95, std=0.05),
+                    # dict(type="HueSaturationTranslation", hue_max=0.2, saturation_max=0.2),
+                    # dict(type="RandomColorDrop", p=0.2, color_augment=0.0),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.01,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                    dict(type="SphereCrop", sample_rate=0.6, mode="random"),
+                    dict(type="SphereCrop", point_max=153600, mode="random"),
+                    dict(type="CenterShift", apply_z=False),
+                    dict(type="NormalizeColor"),
+                    # dict(type="ShufflePoint"),
+                    dict(type="ToTensor"),
+                    dict(
+                        type="Collect",
+                        keys=("coord", "grid_coord", "segment"),
+                        feat_keys=("coord", "color", "normal"),
+                    ),
+                ],
+                test_mode=False,
             ),
-            # dict(type="RandomRotateTargetAngle", angle=(1/2, 1, 3/2), center=[0, 0, 0], axis="z", p=0.75),
-            dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
-            dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="x", p=0.5),
-            dict(type="RandomRotate", angle=[-1 / 64, 1 / 64], axis="y", p=0.5),
-            dict(type="RandomScale", scale=[0.9, 1.1]),
-            # dict(type="RandomShift", shift=[0.2, 0.2, 0.2]),
-            dict(type="RandomFlip", p=0.5),
-            dict(type="RandomJitter", sigma=0.0025, clip=0.01),
-            dict(type="ElasticDistortion", distortion_params=[[0.1, 0.2], [0.4, 0.8]]),
-            dict(type="ChromaticAutoContrast", p=0.2, blend_factor=None),
-            dict(type="ChromaticTranslation", p=0.95, ratio=0.05),
-            dict(type="ChromaticJitter", p=0.95, std=0.05),
-            # dict(type="HueSaturationTranslation", hue_max=0.2, saturation_max=0.2),
-            # dict(type="RandomColorDrop", p=0.2, color_augment=0.0),
+            # SemanticKITTI rejection positives
             dict(
-                type="GridSample",
-                grid_size=0.01,
-                hash_type="fnv",
-                mode="train",
-                return_grid_coord=True,
-            ),
-            dict(type="SphereCrop", sample_rate=0.6, mode="random"),
-            dict(type="SphereCrop", point_max=153600, mode="random"),
-            dict(type="CenterShift", apply_z=False),
-            dict(type="NormalizeColor"),
-            # dict(type="ShufflePoint"),
-            dict(type="ToTensor"),
-            dict(
-                type="Collect",
-                keys=("coord", "grid_coord", "segment"),
-                feat_keys=("coord", "color", "normal"),
+                type="SemanticKITTIColorNormalDataset",
+                split="train",
+                data_root="data/semantic_kitti",
+                ignore_index=-1,
+                loop=1,
+                test_mode=False,
+                transform=[
+                    dict(type="SegmentRemap", mapping=skitti_to_cbims),
+                    # Match frozen CBIMS feature scale (7e uses 0.2 for KITTI).
+                    dict(type="RandomScale", scale=[0.2, 0.2]),
+                    dict(type="CenterShift", apply_z=True),
+                    dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
+                    dict(type="RandomScale", scale=[0.9, 1.1]),
+                    dict(type="RandomFlip", p=0.5),
+                    # Same physical jitter as 7e's sigma=0.001 at scale=0.2.
+                    dict(type="RandomJitter", sigma=0.0025, clip=0.01),
+                    dict(
+                        type="GridSample",
+                        grid_size=0.01,
+                        hash_type="fnv",
+                        mode="train",
+                        return_grid_coord=True,
+                    ),
+                    dict(
+                        type="ClassAwareSphereCrop",
+                        target_class=17,
+                        target_probability=1.0,
+                        point_max=153600,
+                        # Squared distance: ~10m raw radius, as in 7e (4 at scale 0.2).
+                        distance_max=25,
+                    ),
+                    dict(type="CenterShift", apply_z=False),
+                    dict(type="NormalizeColor"),
+                    dict(type="ToTensor"),
+                    dict(
+                        type="Collect",
+                        keys=("coord", "grid_coord", "segment"),
+                        feat_keys=("coord", "color", "normal"),
+                    ),
+                ],
             ),
         ],
-        test_mode=False,
     ),
     val=dict(
         type=dataset_type,
@@ -477,60 +532,6 @@ data = dict(
     ),
 )
 
-
-# Keep the CBIMS pipeline above unchanged and interleave 9 CBIMS / 1 KITTI batches.
-# Mapping is from the loader's 19 learning labels, not raw SemanticKITTI IDs.
-# Vehicles, people/riders, vegetation and trunks -> other; remaining points ignored.
-skitti_to_cbims = [17] * 8 + [-1] * 6 + [17, 17] + [-1] * 3
-data["train"]["loop"] = 9
-data["train"] = dict(
-    type="ConcatDataset",
-    datasets=[
-        data["train"],
-        dict(
-            type="SemanticKITTIColorNormalDataset",
-            split="train",
-            data_root="data/semantic_kitti",
-            ignore_index=-1,
-            loop=1,
-            test_mode=False,
-            transform=[
-                dict(type="SegmentRemap", mapping=skitti_to_cbims),
-                # Match frozen CBIMS feature scale (7e uses 0.2 for KITTI).
-                dict(type="RandomScale", scale=[0.2, 0.2]),
-                dict(type="CenterShift", apply_z=True),
-                dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
-                dict(type="RandomScale", scale=[0.9, 1.1]),
-                dict(type="RandomFlip", p=0.5),
-                # Same physical jitter as 7e's sigma=0.001 at scale=0.2.
-                dict(type="RandomJitter", sigma=0.0025, clip=0.01),
-                dict(
-                    type="GridSample",
-                    grid_size=0.01,
-                    hash_type="fnv",
-                    mode="train",
-                    return_grid_coord=True,
-                ),
-                dict(
-                    type="ClassAwareSphereCrop",
-                    target_class=17,
-                    target_probability=1.0,
-                    point_max=153600,
-                    # Squared distance: ~10m raw radius, as in 7e (4 at scale 0.2).
-                    distance_max=25,
-                ),
-                dict(type="CenterShift", apply_z=False),
-                dict(type="NormalizeColor"),
-                dict(type="ToTensor"),
-                dict(
-                    type="Collect",
-                    keys=("coord", "grid_coord", "segment"),
-                    feat_keys=("coord", "color", "normal"),
-                ),
-            ],
-        ),
-    ],
-)
 
 # hook
 hooks = [
