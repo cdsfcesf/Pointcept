@@ -5,8 +5,8 @@ seed = 2025
 
 # batch_size = 24
 # num_worker = 48
-batch_size = 12
-num_worker = 24
+batch_size = 16
+num_worker = 32
 # batch_size = 2
 # num_worker = 4
 epoch = 800
@@ -20,7 +20,7 @@ find_unused_parameters = False
 mix_prob = 0.8
 naive_test_mode = False
 
-TTT_step = 300
+TTT_step = 500
 # TTT_points_num = 204800
 TTT_points_num = 10000000
 TTT_crop_num = 1
@@ -90,6 +90,8 @@ model = dict(
     image_feature_dim=1024,
     kd_hidden_channels=128,
     kd_loss_weight=1.0,
+    warmup_en=True,
+    warmup_epoch=80,  # Dataset epochs, using the same units as epoch=800.
     seg_loss_weight=1.0,
     # kd_pair_budget=4096,
     kd_pair_budget=16384,
@@ -563,6 +565,7 @@ hooks = [
         keywords="module.student.backbone",
         replacement="module.backbone",
     ),
+    dict(type="ModelHook"),
     dict(type="IterationTimer", warmup_iter=2),
     dict(type="InformationWriter"),
     dict(type="SemSegEvaluator"),

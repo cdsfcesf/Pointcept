@@ -10,6 +10,7 @@ from transformers import AutoModel
 
 from pointcept.models.builder import MODELS, build_model
 from pointcept.models.losses import build_criteria
+from pointcept.models.modules import PointModel
 from pointcept.models.utils import offset2batch
 from pointcept.models.utils.structure import Point
 
@@ -17,7 +18,7 @@ import time
 
 
 @MODELS.register_module("TTTKD-v1m1")
-class TTTKDV1M1(nn.Module):
+class TTTKDV1M1(PointModel):
     def __init__(
         self,
         backbone,
@@ -39,6 +40,8 @@ class TTTKDV1M1(nn.Module):
         freeze_backbone=False,
         freeze_seghead=False,
         freeze_kd_head=False,
+        warmup_en=False,
+        warmup_epoch=10,
     ):
         super().__init__()
         self.naive_test_mode = naive_test_mode
@@ -55,6 +58,11 @@ class TTTKDV1M1(nn.Module):
         self.image_weight_path = image_weight_path
         self.image_feature_dim = image_feature_dim
         self.kd_loss_weight = kd_loss_weight
+        self.warmup_en = warmup_en
+        self.warmup_epoch = warmup_epoch
+        self.kd_warmup_scale = 1.0
+        if warmup_epoch < 0:
+            raise ValueError("warmup_epoch must be non-negative")
         self.seg_loss_weight = seg_loss_weight
         self.kd_pair_budget = kd_pair_budget
         self.patch_h = patch_h
@@ -96,6 +104,27 @@ class TTTKDV1M1(nn.Module):
             if self.kd_head is not None:
                 for p in self.kd_head.parameters():
                     p.requires_grad = False
+
+    def before_step(self):
+        self.kd_warmup_scale = 1.0
+        if self.warmup_en and self.warmup_epoch > 0:
+            # Trainer epochs contain epoch / eval_epoch dataset repetitions.
+            # Deriving progress here also preserves the schedule on resume.
+            progress = (
+                self.trainer.epoch
+                + self.trainer.comm_info["iter"] / len(self.trainer.train_loader)
+            ) * (self.trainer.cfg.epoch / self.trainer.cfg.eval_epoch)
+            self.kd_warmup_scale = min(progress / self.warmup_epoch, 1.0)
+        if self.trainer.writer is not None:
+            step = (
+                self.trainer.epoch * len(self.trainer.train_loader)
+                + self.trainer.comm_info["iter"]
+            )
+            self.trainer.writer.add_scalar(
+                "params/kd_loss_weight",
+                self.kd_loss_weight * self.kd_warmup_scale,
+                step,
+            )
 
     def extract_backbone_feat(self, data_dict):
         backbone_out = self.backbone(data_dict)
@@ -499,7 +528,10 @@ class TTTKDV1M1(nn.Module):
             if self.naive_test_mode:
                 loss = seg_loss
             else:
-                loss = self.seg_loss_weight * seg_loss + self.kd_loss_weight * kd_loss
+                loss = (
+                    self.seg_loss_weight * seg_loss
+                    + self.kd_loss_weight * self.kd_warmup_scale * kd_loss
+                )
         elif mode == "ttt":
             loss = self.kd_loss_weight * kd_loss
         else:

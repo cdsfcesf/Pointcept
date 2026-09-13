@@ -20,7 +20,7 @@ find_unused_parameters = False
 mix_prob = 0.8
 naive_test_mode = False
 
-TTT_step = 400
+TTT_step = 300
 TTT_points_num = 204800
 # TTT_points_num = 10000000
 TTT_crop_num = 1
@@ -93,6 +93,8 @@ model = dict(
     image_feature_dim=1024,
     kd_hidden_channels=128,
     kd_loss_weight=1.0,
+    warmup_en=True,
+    warmup_epoch=80,
     seg_loss_weight=1.0,
     kd_pair_budget=16384,
     patch_h=patch_h,
@@ -117,8 +119,8 @@ param_dicts = [dict(keyword="block", lr=0.0002)]
 # TTT optimizer. The tester freezes non-backbone parameters before building it.
 # ttt_optimizer = dict(type="AdamW", lr=0.6, weight_decay=0.02)
 # ttt_param_dicts = [dict(keyword="block", lr=0.6)]
-ttt_optimizer = dict(type="SGD", lr=1.0, momentum=0.0, weight_decay=0.0)
-ttt_param_dicts = [dict(keyword="backbone", lr=1.0, weight_decay=0.0)]
+ttt_optimizer = dict(type="SGD", lr=0.2, momentum=0.0, weight_decay=0.0)
+ttt_param_dicts = [dict(keyword="backbone", lr=0.2, weight_decay=0.0)]
 
 dataset_type = "S3DISPreprocessedImagePointDataset"
 data_root = "data/concerto_s3dis"
