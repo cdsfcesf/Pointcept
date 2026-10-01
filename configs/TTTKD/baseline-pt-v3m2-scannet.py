@@ -1,11 +1,14 @@
 _base_ = ["../_base_/default_runtime.py"]
 
+seed = 2025
+
 # misc custom setting
-batch_size = 12  # bs: total bs in all gpus
-num_worker = 24
+batch_size = 24  # bs: total bs in all gpus
+num_worker = 48
 mix_prob = 0.8
 empty_cache = False
 enable_amp = True
+# amp_dtype = 'float16'
 
 # clip_grad = 3.0
 # mix_prob = 0
