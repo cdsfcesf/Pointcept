@@ -20,6 +20,11 @@ used. Bounding-box intersections only indicate possible overlap. Reports contain
 input fragment offsets and an NPY mapping from output rows to concatenated input
 rows. Labels are preserved without remapping; ScanNet defaults to segment20.npy
 (use --label-file segment200.npy for ScanNet200).
+Each exported RGB/GT pair displays per-class point counts after deduplication,
+including zero-count classes. Counts are also saved in its JSON report. Class
+ranges default to BIMNet 0..13, CBIMS 0..17, S3DIS 0..12, and ScanNet 0..19
+(0..199 for segment200.npy); use --num-classes to override. Observed labels
+outside that range, including ignored label -1, are reported separately.
 """
 
 import argparse
@@ -88,7 +93,7 @@ def overlap_report(coord, labels, fragment_ids, bounds):
     return report, keep
 
 
-def export_cloud(scene, fragments, output_dir, label_file="segment.npy"):
+def export_cloud(scene, fragments, output_dir, label_file="segment.npy", num_classes=14):
     total = sum(n for _, _, n in fragments)
     vertices = np.empty(total, dtype=[
         ("x", "<f8"), ("y", "<f8"), ("z", "<f8"),
@@ -132,6 +137,17 @@ def export_cloud(scene, fragments, output_dir, label_file="segment.npy"):
             UserWarning,
         )
     vertices = vertices[keep]
+    label_ids, label_counts = np.unique(vertices["label"], return_counts=True)
+    observed_counts = dict(zip(label_ids.tolist(), label_counts.tolist()))
+    class_counts = [
+        {"label": label, "points": observed_counts.get(label, 0)}
+        for label in range(num_classes)
+    ]
+    other_label_counts = [
+        {"label": label, "points": count}
+        for label, count in observed_counts.items()
+        if label < 0 or label >= num_classes
+    ]
     output_dir.mkdir(parents=True, exist_ok=True)
     gt_path = output_dir / f"{scene}_gt.ply"
     rgb_path = output_dir / f"{scene}_rgb.ply"
@@ -148,6 +164,8 @@ def export_cloud(scene, fragments, output_dir, label_file="segment.npy"):
             "gt_ply": str(gt_path), "input_fragment_order": manifest,
             "source_indices_npy": str(index_path), "label_file": label_file,
             "deduplication": "Keep first input row per exact XYZ; preserve retained input order.",
+            "num_classes": num_classes, "class_counts": class_counts,
+            "other_label_counts": other_label_counts,
             "overlap": overlap}
 
 
@@ -157,8 +175,11 @@ def main():
     parser.add_argument("--dataset", choices=("bimnet", "cbims", "s3dis", "scannet"), default="bimnet")
     parser.add_argument("--output-dir", type=Path, help="Default: outputs/<dataset>_<split>")
     parser.add_argument("--label-file", help="Default: segment20.npy for ScanNet, segment.npy otherwise")
+    parser.add_argument("--num-classes", type=int, help="Class count for displaying IDs 0..N-1, including zeros; defaults to dataset class count")
     parser.add_argument("--scene", help="Scene name; omit for stats only; -1 exports all if fewer than 20 clouds")
     args = parser.parse_args()
+    if args.num_classes is not None and args.num_classes < 1:
+        parser.error("--num-classes must be positive")
     default_split = {"bimnet": "Part_2", "cbims": "Part_2", "s3dis": "Area_5", "scannet": "val"}
     args.data_root = args.data_root or Path("data") / args.dataset / default_split[args.dataset]
     groups = inspect_clouds(args.data_root, args.dataset)
@@ -184,9 +205,13 @@ def main():
     split_name = args.data_root.name.lower().replace("_", "")
     output_dir = args.output_dir or Path("outputs") / f"{args.dataset}_{split_name}"
     label_file = args.label_file or ("segment20.npy" if args.dataset == "scannet" else "segment.npy")
+    default_classes = {"bimnet": 14, "cbims": 18, "s3dis": 13, "scannet": 20}
+    if args.dataset == "scannet" and Path(label_file).name == "segment200.npy":
+        default_classes["scannet"] = 200
+    num_classes = args.num_classes or default_classes[args.dataset]
     for scene in selected:
         print(f"Exporting: {scene}", flush=True)
-        report = export_cloud(scene, groups[scene], output_dir, label_file)
+        report = export_cloud(scene, groups[scene], output_dir, label_file, num_classes)
         report["dataset"] = args.dataset
         report["cloud_counts"] = counts
         report_path = output_dir / f"{scene}_report.json"
@@ -194,6 +219,14 @@ def main():
         print(f"Kept {report['points']:,} / {report['input_points']:,} points; "
               f"removed {report['removed_duplicate_points']:,} exact duplicates.")
         print(f"RGB: {report['rgb_ply']}\nGT: {report['gt_ply']}\nReport: {report_path}")
+        print("Per-class points after deduplication (same points in RGB and GT PLYs):")
+        print(f"{'Class ID':>10} {'Points':>14}")
+        for row in report["class_counts"]:
+            print(f"{row['label']:>10} {row['points']:>14,}")
+        if report["other_label_counts"]:
+            print("Other labels (including ignored labels):")
+            for row in report["other_label_counts"]:
+                print(f"{row['label']:>10} {row['points']:>14,}")
 
 
 if __name__ == "__main__":
