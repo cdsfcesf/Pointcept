@@ -2152,10 +2152,6 @@ class SemSegTTTKDTester(TesterBase):
                     )
                 )
             logger.info("<<<<<<<<<<<<<<<<< End TTT-KD Evaluation <<<<<<<<<<<<<<<<<")
-
-
-@TESTERS.register_module()
-class SemSegTTTKDFragmentTester(SemSegTTTKDTester):
     """Optimistic TTT-KD that independently adapts to every test fragment."""
 
     def _adapt_fragment(
