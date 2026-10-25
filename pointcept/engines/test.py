@@ -2412,6 +2412,340 @@ class SemSegTTTKDTester(TesterBase):
 
 
 @TESTERS.register_module()
+class SemSegTTTKDLoRATester(TesterBase):
+    """Scene-level KD adaptation, copied and adapted from SemSegTTTKDTester.
+
+    Only LoRA and explicitly unfrozen heads enter the optimizer. Episodic TTT
+    restores source adapters and optimizer state before each scene; online TTT
+    carries them across scenes. Both restore the caller's model on completion.
+    """
+
+    @staticmethod
+    def collate_fn(batch):
+        return batch
+
+    @property
+    def device(self):
+        return next(self.model.parameters()).device
+
+    def _to_device(self, data_dict):
+        return {
+            key: (
+                value.to(self.device, non_blocking=True)
+                if isinstance(value, torch.Tensor)
+                else value
+            )
+            for key, value in data_dict.items()
+        }
+
+    def _set_ttt_trainable(self):
+        requires_grad = {
+            name: param.requires_grad for name, param in self.model.named_parameters()
+        }
+        self.model.configure_ttt_trainable(
+            freeze_seghead=self.cfg.get("freeze_seghead", True),
+            freeze_kdhead=self.cfg.get("freeze_kdhead", True),
+        )
+        return requires_grad
+
+    def _snapshot_state(self):
+        # Frozen base tensors cannot change in eval mode. Save adapters, optional
+        # heads and buffers only, avoiding a second full backbone on the device.
+        state = {
+            name: param.detach().clone()
+            for name, param in self.model.named_parameters()
+            if param.requires_grad
+        }
+        state.update(
+            {name: value.detach().clone() for name, value in self.model.named_buffers()}
+        )
+        return state
+
+    @torch.no_grad()
+    def _restore_model_state(self, model_state):
+        # Include non-persistent buffers (e.g. image-teacher position IDs),
+        # which named_buffers exposes but state_dict intentionally omits.
+        current = dict(self.model.named_parameters())
+        current.update(self.model.named_buffers())
+        for name, value in model_state.items():
+            current[name].copy_(value)
+
+    def _reset_state(self, model_state, optimizer_state, scaler_state):
+        self._restore_model_state(model_state)
+        # Optimizer.load_state_dict may retain references to tensors on the same
+        # device. Clone the source so momentum cannot contaminate later resets.
+        self.optimizer.load_state_dict(copy.deepcopy(optimizer_state))
+        if self.scaler is not None:
+            self.scaler.load_state_dict(copy.deepcopy(scaler_state))
+        self.optimizer.zero_grad(set_to_none=True)
+
+    def _autocast(self):
+        return torch.autocast(
+            device_type=self.device.type,
+            enabled=self.cfg.enable_amp and self.device.type == "cuda",
+            dtype=AMP_DTYPE[self.cfg.amp_dtype],
+        )
+
+    def _adapt_scene(self, scene_dicts, data_name):
+        if not scene_dicts:
+            raise ValueError("TTTKD LoRA requires at least one scene view")
+        self.model.eval()
+        for step in range(self.cfg.TTT_step):
+            # Labels are excluded from the adaptation input, even if a dataset
+            # includes them for evaluation. KD is the sole adaptation objective.
+            scene_dict = {
+                key: value
+                for key, value in scene_dicts[step % len(scene_dicts)].items()
+                if key not in ("segment", "origin_segment", "instance")
+            }
+            self.optimizer.zero_grad(set_to_none=True)
+            with torch.enable_grad(), self._autocast():
+                output_dict = self.model(scene_dict, mode="ttt")
+                loss = output_dict["loss"]
+            if not torch.isfinite(loss).item():
+                raise FloatingPointError(
+                    f"Non-finite TTT KD loss in {data_name}, step {step + 1}"
+                )
+            # No valid image/point pairs produces a graph-connected zero. Skip
+            # the optimizer too, so weight decay/momentum cannot adapt on it.
+            if loss.detach().item() == 0.0:
+                continue
+            if self.scaler is not None:
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.optimizer)
+            else:
+                loss.backward()
+            if self.cfg.clip_grad is not None:
+                torch.nn.utils.clip_grad_norm_(
+                    [p for p in self.model.parameters() if p.requires_grad],
+                    self.cfg.clip_grad,
+                )
+            if self.scaler is not None:
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+            else:
+                self.optimizer.step()
+            self.logger.info(
+                "TTTKD LoRA [%s] step %d/%d: kd_loss=%.4f",
+                data_name,
+                step + 1,
+                self.cfg.TTT_step,
+                output_dict["kd_loss"].item(),
+            )
+
+    @torch.no_grad()
+    def _inference_fragment(self, fragment_list, n_points):
+        pred = torch.zeros(
+            (
+                n_points,
+                self.cfg.data.get("num_pred_classes", self.cfg.data.num_classes),
+            ),
+            device=self.device,
+        )
+        self.model.eval()
+        for fragment in fragment_list:
+            input_dict = self._to_device(collate_fn([fragment]))
+            output_dict = self.model(input_dict)
+            pred_part = F.softmax(output_dict["seg_logits"], -1)
+            pred.index_add_(0, input_dict["index"].long(), pred_part)
+        return pred
+
+    def test(self):
+        assert self.test_loader.batch_size == 1
+        if self.cfg.TTT_step < 0:
+            raise ValueError("TTT_step must be non-negative")
+        reset_per_scene = self.cfg.get("ttt_reset_per_scene", True)
+        if not reset_per_scene and comm.get_world_size() > 1:
+            raise ValueError(
+                "Online LoRA TTT requires one process to preserve scene order"
+            )
+        # Each scene adapts independently of other ranks. Bypass DDP reducers,
+        # whose original trainable heads may now be frozen or unused by KD.
+        wrapped_model = self.model
+        self.model = (
+            wrapped_model.module if hasattr(wrapped_model, "module") else wrapped_model
+        )
+        module_modes = {module: module.training for module in self.model.modules()}
+        requires_grad = self._set_ttt_trainable()
+        source_state = self._snapshot_state()
+        try:
+            self.model.eval()
+            self.optimizer = build_optimizer(
+                self.cfg.ttt_optimizer,
+                self.model,
+                self.cfg.get("ttt_param_dicts") or [],
+            )
+            self.scaler = None
+            if self.cfg.enable_amp and self.device.type == "cuda":
+                if version.parse(torch.__version__) >= version.parse("2.4"):
+                    self.scaler = torch.amp.GradScaler("cuda")
+                else:
+                    self.scaler = torch.cuda.amp.GradScaler()
+            optimizer_state = copy.deepcopy(self.optimizer.state_dict())
+            scaler_state = (
+                copy.deepcopy(self.scaler.state_dict())
+                if self.scaler is not None
+                else None
+            )
+            self.logger.info(
+                "TTTKD LoRA: %d trainable parameters; freeze_seghead=%s, freeze_kdhead=%s, reset_per_scene=%s",
+                sum(p.numel() for p in self.model.parameters() if p.requires_grad),
+                self.cfg.get("freeze_seghead", True),
+                self.cfg.get("freeze_kdhead", True),
+                reset_per_scene,
+            )
+            self._test_scenes(
+                source_state, optimizer_state, scaler_state, reset_per_scene
+            )
+        finally:
+            self._restore_model_state(source_state)
+            for name, param in self.model.named_parameters():
+                param.requires_grad_(requires_grad[name])
+                param.grad = None
+            for module, training in module_modes.items():
+                module.training = training
+            self.model = wrapped_model
+
+    def _test_scenes(self, model_state, optimizer_state, scaler_state, reset_per_scene):
+        logger = self.logger
+        logger.info(">>>>>>>>>>>>>>>> Start TTTKD LoRA Evaluation >>>>>>>>>>>>>>>>")
+        save_path = os.path.join(self.cfg.save_path, "result")
+        make_dirs(save_path)
+        batch_time = AverageMeter()
+        intersection_meter = AverageMeter()
+        union_meter = AverageMeter()
+        target_meter = AverageMeter()
+        record = {}
+        for idx, batch in enumerate(self.test_loader):
+            end = time.time()
+            data_dict = batch[0]
+            fragment_list = data_dict["fragment_list"]
+            segment = data_dict["segment"]
+            data_name = data_dict["name"]
+            if reset_per_scene:
+                self._reset_state(model_state, optimizer_state, scaler_state)
+            if self.cfg.TTT_step:
+                scene_dicts = data_dict.get("scene_dict_list")
+                if scene_dicts is None:
+                    if "scene_dict" not in data_dict:
+                        raise ValueError(
+                            "SemSegTTTKDLoRATester requires scene_dict_list or scene_dict"
+                        )
+                    scene_dicts = [data_dict["scene_dict"]]
+                # Share image features across crops rather than duplicating them.
+                shared_features = None
+                device_scenes = []
+                for scene in scene_dicts:
+                    scene = dict(scene)
+                    if shared_features is not None:
+                        scene.pop("feature2d", None)
+                    scene = self._to_device(scene)
+                    if shared_features is None:
+                        shared_features = scene.get("feature2d")
+                    if shared_features is not None:
+                        scene["feature2d"] = shared_features
+                    device_scenes.append(scene)
+                self._adapt_scene(device_scenes, data_name)
+                del device_scenes, shared_features, scene
+            # Always recompute: cached predictions cannot reproduce online state
+            # and may belong to different adaptation settings.
+            pred = (
+                self._inference_fragment(fragment_list, segment.size)
+                .argmax(1)
+                .cpu()
+                .numpy()
+            )
+            if "origin_segment" in data_dict:
+                pred = pred[data_dict["inverse"]]
+                segment = data_dict["origin_segment"]
+            np.save(os.path.join(save_path, f"{data_name}_pred.npy"), pred)
+            if self.cfg.empty_cache and self.device.type == "cuda":
+                torch.cuda.empty_cache()
+
+            intersection, union, target = intersection_and_union(
+                self.convert_model_prediction(pred),
+                segment,
+                self.n_target_classes,
+                self.cfg.data.ignore_index,
+            )
+            intersection_meter.update(intersection)
+            union_meter.update(union)
+            target_meter.update(target)
+            record[data_name] = dict(
+                intersection=intersection, union=union, target=target
+            )
+
+            mask = union != 0
+            iou_class = intersection / (union + 1e-10)
+            iou = (
+                self.mean_over_classes(iou_class)
+                if self.prediction_mapping is not None
+                else np.mean(iou_class[mask])
+            )
+            acc = sum(intersection) / (sum(target) + 1e-10)
+            m_iou = self.mean_over_classes(
+                intersection_meter.sum / (union_meter.sum + 1e-10)
+            )
+            m_acc = self.mean_over_classes(
+                intersection_meter.sum / (target_meter.sum + 1e-10)
+            )
+
+            batch_time.update(time.time() - end)
+            logger.info(
+                "TTTKD LoRA: {} [{}/{}]-{} "
+                "Batch {batch_time.val:.3f} ({batch_time.avg:.3f}) "
+                "Accuracy {acc:.4f} ({m_acc:.4f}) "
+                "mIoU {iou:.4f} ({m_iou:.4f})".format(
+                    data_name,
+                    idx + 1,
+                    len(self.test_loader),
+                    segment.size,
+                    batch_time=batch_time,
+                    acc=acc,
+                    m_acc=m_acc,
+                    iou=iou,
+                    m_iou=m_iou,
+                )
+            )
+
+        logger.info("Syncing ...")
+        comm.synchronize()
+        record_sync = comm.gather(record, dst=0)
+
+        if comm.is_main_process():
+            record = {}
+            for _ in range(len(record_sync)):
+                r = record_sync.pop()
+                record.update(r)
+                del r
+            intersection = np.sum(
+                [meters["intersection"] for _, meters in record.items()], axis=0
+            )
+            union = np.sum([meters["union"] for _, meters in record.items()], axis=0)
+            target = np.sum([meters["target"] for _, meters in record.items()], axis=0)
+            iou_class = intersection / (union + 1e-10)
+            accuracy_class = intersection / (target + 1e-10)
+            mIoU = self.mean_over_classes(iou_class)
+            mAcc = self.mean_over_classes(accuracy_class)
+            allAcc = sum(intersection) / (sum(target) + 1e-10)
+            logger.info(
+                "Val result: mIoU/mAcc/allAcc {:.4f}/{:.4f}/{:.4f}".format(
+                    mIoU, mAcc, allAcc
+                )
+            )
+            for i in self.eval_class_ids:
+                logger.info(
+                    "Class_{idx} - {name} Result: iou/accuracy {iou:.4f}/{accuracy:.4f}".format(
+                        idx=i,
+                        name=self.cfg.data.names[i],
+                        iou=iou_class[i],
+                        accuracy=accuracy_class[i],
+                    )
+                )
+            logger.info("<<<<<<<<<<<<<<<<< End TTTKD LoRA Evaluation <<<<<<<<<<<<<<<<<")
+
+
+@TESTERS.register_module()
 class SemSegTrainingTester(TesterBase):
     def test(self):
         assert self.test_loader.batch_size == 1

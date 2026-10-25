@@ -46,6 +46,8 @@ def read_labels(path):
         raise ValueError(f"{path}: missing vertex")
     if "label" in ply["vertex"].data.dtype.names:
         labels = ply["vertex"]["label"]
+    elif "scalar_Label" in ply["vertex"].data.dtype.names:
+        labels = ply["vertex"]["scalar_Label"]
     elif "scalar_Scalar_field" in ply["vertex"].data.dtype.names:
         labels = ply["vertex"]["scalar_Scalar_field"]
     else:

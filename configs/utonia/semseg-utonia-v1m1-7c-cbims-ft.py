@@ -3,8 +3,8 @@ _base_ = ["../_base_/default_runtime.py"]
 # misc custom setting
 # batch_size = 16  # bs: total bs in all gpus
 # num_worker = 32
-batch_size = 8
-num_worker = 16
+batch_size = 4
+num_worker = 8
 mix_prob = 0.8
 clip_grad = 3.0
 empty_cache = False
@@ -92,8 +92,8 @@ data = dict(
         # split='Part_1',
         # split=('Part_1', 'moredata_border/BIMIT_Sample', 'moredata_border/MP_Sample_Point_Cloud'),
         # split=('Part_1', 'moredata_border2/BIMIT_Sample', 'moredata_border2/MP_Sample_Point_Cloud', 'moredata_border2/A-040_lower', 'moredata_border2/A-040_upper'),
-        split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper'),
-        # split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper', 'moredata_border3/NavVis_sy_0.01'),
+        # split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper'),
+        split=('Part_1', 'moredata_astra/BIMIT_Sample', 'moredata_astra/MP_Sample_Point_Cloud', 'moredata_astra/A-040_lower', 'moredata_astra/A-040_upper'),
         data_root=data_root,
         transform=[
             dict(type="RandomScale", scale=[scale_factor, scale_factor]),

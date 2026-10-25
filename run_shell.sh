@@ -20,16 +20,17 @@ while true; do
         # scripts/train.sh -m 1 -g 8 -d concerto -c semseg-ptv3-large-v1m1-6b-ppt-sonata-ft -n semseg-ptv3-large-v1m1-6b-ppt-sonata-ft-100-1e-4-0.3 -r true -w /home/liyunfei/SceneTTT/exp/sonata/pretrain-sonata-v1m1-0-base.pth
         # scripts/train.sh -m 1 -g 7 -d sceneTTT -c joint-train-sceneTTT-v1m2-scannet -n joint-train-sceneTTT-v1m2-scannet-0.5 -r true
         # scripts/train.sh -m 1 -g 8 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-4-sh-a40 -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
-        scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-TTTKD-v1m1-scannet -n baseline-TTTKD-v1m1-scannet-correct-order-bfloat16 -r true
+        # scripts/train.sh -m 1 -g 6 -d TTTKD -c baseline-TTTKD-v1m1-scannet -n baseline-TTTKD-v1m1-scannet-correct-order-bfloat16 -r true
         # scripts/train.sh -m 1 -g 6 -d TTTKD -c joint-train-TTTKD-v1m1-scannet -n joint-train-TTTKD-v1m1-scannet-correct-order -r true
         # scripts/train.sh -m 1 -g 6 -d utonia -c semseg-utonia-v1m1-7d-cbims-nuscenes-ft -n semseg-utonia-v1m1-7d-cbims-nuscenes-ft -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
+        scripts/train.sh -m 1 -g 4 -d utonia -c semseg-utonia-v1m1-7c-cbims-ft -n semseg-utonia-v1m1-7c-cbims-ft-200-1e-3-bimit-mp-a40-astra -r true -w /home/liyunfei/Pointcept/exp/utonia/pretrain-utonia-v1m1-0-base_stagev2.pth
         sleep 360000
     else
         echo "GPU memory usage on GPU 0 is greater than or equal to 2G. Waiting..."
     fi
 
     # 等待10分钟
-    sleep 10800
+    sleep 3600
 done
 
 # Done: joint-train-sceneTTT-v2-large-0.2_1_0.5-colorquant512
