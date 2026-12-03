@@ -152,13 +152,13 @@ def export_cloud(scene, fragments, output_dir, label_file="segment.npy", num_cla
     gt_path = output_dir / f"{scene}_gt.ply"
     rgb_path = output_dir / f"{scene}_rgb.ply"
     index_path = output_dir / f"{scene}_source_indices.npy"
-    np.save(index_path, keep, allow_pickle=False)
+    # np.save(index_path, keep, allow_pickle=False)
     PlyData([PlyElement.describe(vertices, "vertex")], byte_order="<").write(str(gt_path))
     # Make a packed array, excluding the label property and its bytes.
     rgb_vertices = np.empty(len(vertices), dtype=vertices.dtype.descr[:-1])
     for key in rgb_vertices.dtype.names:
         rgb_vertices[key] = vertices[key]
-    PlyData([PlyElement.describe(rgb_vertices, "vertex")], byte_order="<").write(str(rgb_path))
+    # PlyData([PlyElement.describe(rgb_vertices, "vertex")], byte_order="<").write(str(rgb_path))
     return {"scene": scene, "input_points": total, "points": len(vertices),
             "removed_duplicate_points": total - len(vertices), "rgb_ply": str(rgb_path),
             "gt_ply": str(gt_path), "input_fragment_order": manifest,
@@ -194,7 +194,7 @@ def main():
     if args.scene is None:
         return
     if args.scene == "-1":
-        if len(groups) >= 20:
+        if len(groups) >= 50:
             print("--scene -1 requires fewer than 20 clouds; showing statistics only.")
             return
         selected = [row["scene"] for row in counts]
@@ -215,7 +215,7 @@ def main():
         report["dataset"] = args.dataset
         report["cloud_counts"] = counts
         report_path = output_dir / f"{scene}_report.json"
-        report_path.write_text(json.dumps(report, indent=2) + "\n")
+        # report_path.write_text(json.dumps(report, indent=2) + "\n")
         print(f"Kept {report['points']:,} / {report['input_points']:,} points; "
               f"removed {report['removed_duplicate_points']:,} exact duplicates.")
         print(f"RGB: {report['rgb_ply']}\nGT: {report['gt_ply']}\nReport: {report_path}")

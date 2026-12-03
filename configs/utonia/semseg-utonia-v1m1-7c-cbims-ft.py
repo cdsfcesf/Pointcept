@@ -1,10 +1,10 @@
 _base_ = ["../_base_/default_runtime.py"]
 
 # misc custom setting
-# batch_size = 16  # bs: total bs in all gpus
-# num_worker = 32
-batch_size = 4
-num_worker = 8
+batch_size = 16  # bs: total bs in all gpus
+num_worker = 32
+# batch_size = 4
+# num_worker = 8
 mix_prob = 0.8
 clip_grad = 3.0
 empty_cache = False
@@ -93,7 +93,22 @@ data = dict(
         # split=('Part_1', 'moredata_border/BIMIT_Sample', 'moredata_border/MP_Sample_Point_Cloud'),
         # split=('Part_1', 'moredata_border2/BIMIT_Sample', 'moredata_border2/MP_Sample_Point_Cloud', 'moredata_border2/A-040_lower', 'moredata_border2/A-040_upper'),
         # split=('Part_1', 'moredata_border3/BIMIT_Sample', 'moredata_border3/MP_Sample_Point_Cloud', 'moredata_border3/A-040_lower', 'moredata_border3/A-040_upper'),
-        split=('Part_1', 'moredata_astra/BIMIT_Sample', 'moredata_astra/MP_Sample_Point_Cloud', 'moredata_astra/A-040_lower', 'moredata_astra/A-040_upper'),
+        # split=('Part_1', 'moredata_astra/BIMIT_Sample', 'moredata_astra/MP_Sample_Point_Cloud', 'moredata_astra/A-040_lower', 'moredata_astra/A-040_upper'),
+        split=('Part_1', 'moredata_astra2/BIMIT_Sample',
+                         'moredata_astra2/MP_Sample_Point_Cloud',
+                         'moredata_astra2/A-040_lower',
+                         'moredata_astra2/A-040_upper',
+                         'moredata_astra2/AB-0.01-1.4_X7',
+                         'moredata_astra2/gaothuwest',
+                         'moredata_astra2/dianpu_dianyun',
+                         'moredata_astra2/hongqiaotou_sec',
+                         'moredata_astra2/MP-BIMIT_Industrial',
+                         'moredata_astra2/NavVis_VLX_2',
+                         'moredata_astra2/colorized_saiers20',
+                         'moredata_astra2/huarun_13F_right_L2',
+                         'moredata_astra2/map_new',
+                         'moredata_astra2/NavVis_sy_0.01',
+        ),
         data_root=data_root,
         transform=[
             dict(type="RandomScale", scale=[scale_factor, scale_factor]),
@@ -221,34 +236,34 @@ data = dict(
             test_mode=False,
         ),
         # custom point clouds
-        dict(
-            type='S3DISDataset',
-            # split=("val_moredata/parking_Navvis", "val_moredata/gu"),
-            split=("val_moredata/parking_Navvis"),
-            data_root='data/cbims',
-            transform=[
-                dict(type="RandomScale", scale=[0.5, 0.5]),
-                dict(type="CenterShift", apply_z=True),
-                dict(type="Copy", keys_dict={"segment": "origin_segment"}),
-                dict(
-                    type="GridSample",
-                    grid_size=0.01,
-                    hash_type="fnv",
-                    mode="train",
-                    return_grid_coord=True,
-                    return_inverse=True,
-                ),
-                dict(type="CenterShift", apply_z=False),
-                dict(type="NormalizeColor"),
-                dict(type="ToTensor"),
-                dict(
-                    type="Collect",
-                    keys=("coord", "grid_coord", "segment", "origin_segment", "inverse"),
-                    feat_keys=("coord", "color", "normal"),
-                ),
-            ],
-            test_mode=False,
-        ),
+        # dict(
+        #     type='S3DISDataset',
+        #     # split=("val_moredata/parking_Navvis", "val_moredata/gu"),
+        #     split=("val_moredata/parking_Navvis"),
+        #     data_root='data/cbims',
+        #     transform=[
+        #         dict(type="RandomScale", scale=[0.5, 0.5]),
+        #         dict(type="CenterShift", apply_z=True),
+        #         dict(type="Copy", keys_dict={"segment": "origin_segment"}),
+        #         dict(
+        #             type="GridSample",
+        #             grid_size=0.01,
+        #             hash_type="fnv",
+        #             mode="train",
+        #             return_grid_coord=True,
+        #             return_inverse=True,
+        #         ),
+        #         dict(type="CenterShift", apply_z=False),
+        #         dict(type="NormalizeColor"),
+        #         dict(type="ToTensor"),
+        #         dict(
+        #             type="Collect",
+        #             keys=("coord", "grid_coord", "segment", "origin_segment", "inverse"),
+        #             feat_keys=("coord", "color", "normal"),
+        #         ),
+        #     ],
+        #     test_mode=False,
+        # ),
         # scannet dataset
         # dict(
         #     type='ScanNetDataset',
@@ -294,14 +309,14 @@ data = dict(
             label_names=['wall', 'slab', 'beam', 'column', 'door', 'window'],
         ),
         # cbims
-        dict(
-            num_classes=18,
-            class_mapping=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
-            label_set=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
-            label_names=['nan', 'floor', 'roof', 'beam', 'door', 'wall', 'wallopening',
-                         'window', 'curtainwall', 'column', 'stair', 'railing', 'furniture',
-                         'lightingfixture', 'pipe', 'equipment', 'site', 'other'],
-        ),
+        # dict(
+        #     num_classes=18,
+        #     class_mapping=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+        #     label_set=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+        #     label_names=['nan', 'floor', 'roof', 'beam', 'door', 'wall', 'wallopening',
+        #                  'window', 'curtainwall', 'column', 'stair', 'railing', 'furniture',
+        #                  'lightingfixture', 'pipe', 'equipment', 'site', 'other'],
+        # ),
         # cbims to scannet
         # dict(
         #     num_classes=20,
