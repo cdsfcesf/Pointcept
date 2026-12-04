@@ -282,6 +282,9 @@ class PreciseEvaluator(HookBase):
     def after_train(self):
         from pointcept.engines.test import TESTERS
 
+        # Register the TTT testers for post-training evaluation as well.
+        from pointcept.engines import tester_ttt, tester_tttkd  # noqa: F401
+
         self.trainer.logger.info(
             ">>>>>>>>>>>>>>>> Start Precise Evaluation >>>>>>>>>>>>>>>>"
         )

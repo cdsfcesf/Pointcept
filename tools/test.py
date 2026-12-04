@@ -13,6 +13,9 @@ from pointcept.engines.defaults import (
 from pointcept.engines.test import TESTERS
 from pointcept.engines.launch import launch
 
+# Import the TTT modules to register their testers in every worker process.
+from pointcept.engines import tester_ttt, tester_tttkd  # noqa: F401
+
 
 def main_worker(cfg):
     cfg = default_setup(cfg)
