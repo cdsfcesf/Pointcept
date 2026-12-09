@@ -75,9 +75,9 @@ class sceneTTT(nn.Module):
         self.freeze_seghead = freeze_seghead
 
         if not self.Naive_test_mode:
-            # # 生成mask token并进行初始化
-            # # 这里mask_token的维度是1*backbone_in_channels
-            self.mask_token = nn.Parameter(torch.zeros(1, backbone_in_channels))
+            # XYZ occupies the first three feature channels and can stay visible.
+            mask_channels = backbone_in_channels if self.mask_coord else backbone_in_channels - 3
+            self.mask_token = nn.Parameter(torch.zeros(1, mask_channels))
             
             # trunc_normal_(self.mask_token, mean=0.0, std=0.02)
 
@@ -107,23 +107,24 @@ class sceneTTT(nn.Module):
 
         
     @torch.no_grad()
-    def generate_mask_from_saved(self, diff, offset, top_percentage):
-
+    def generate_mask_from_saved(self, diff, offset, mask_rate):
+        """Mask all but the top floor(N * (1 - mask_rate)) hints per scene."""
         b = len(offset)
-        mask = torch.zeros(offset[-1], dtype=torch.bool, device=diff.device)
+        mask = torch.ones(offset[-1], dtype=torch.bool, device=diff.device)
 
-        # Create a tensor to store the number of points in each batch
-        offset = torch.cat((torch.tensor([0]).cuda(), offset), dim=0)
-        num_points_to_keep = ((offset[1:] - offset[:-1]).float() * top_percentage).long()
+        offset = torch.cat((offset.new_zeros(1), offset), dim=0)
+        num_points_to_keep = ((offset[1:] - offset[:-1]).float() * (1 - mask_rate)).long()
 
-        # Compute the top indices for each batch
-        top_indices = torch.cat([
-            torch.topk(diff[offset[i]:offset[i + 1]], num_points_to_keep[i]).indices + offset[i]
+        # Match the archived hint selection, including rounding and tied scores.
+        # mask_rate remains the fraction masked; True denotes a masked point.
+        hint_indices = torch.cat([
+            torch.topk(
+                diff[offset[i]:offset[i + 1]], num_points_to_keep[i]
+            ).indices + offset[i]
             for i in range(b)
         ])
 
-        # Set the mask for the top points
-        mask[top_indices] = True
+        mask[hint_indices] = False
 
         return mask
 
@@ -214,13 +215,11 @@ class sceneTTT(nn.Module):
                 view1_point_mask = self.generate_mask_from_saved(view1_diff, view1_offset, self.mask_rate)
 
             elif self.mask_type == 'random':
-                # print('using random mask')
-                # view1_origin_coord = data_dict["origin_coord"]
-                # view1_n_point = view1_origin_coord.shape[0]
                 view1_n_point = view1_coord.shape[0]
-                # view1_n_mask = math.ceil(view1_n_point * (1 - self.mask_rate))
                 view1_n_mask = math.ceil(view1_n_point * self.mask_rate)
-                mask_indices = torch.randperm(view1_n_point)[view1_n_mask:]
+                mask_indices = torch.randperm(
+                    view1_n_point, device=view1_coord.device
+                )[:view1_n_mask]
 
                 view1_point_mask = torch.zeros((view1_n_point,), dtype=torch.bool, device=view1_coord.device)
                 view1_point_mask[mask_indices] = True

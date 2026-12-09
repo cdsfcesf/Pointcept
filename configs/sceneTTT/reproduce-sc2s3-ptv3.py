@@ -1,4 +1,4 @@
-"""Historical reproduction of sceneTTT PT-v3 on S3DIS Area 5."""
+"""Evaluate the ScanNet ptv3-nomask-0.4 checkpoint on S3DIS Area 5."""
 _base_ = ["../_base_/default_runtime.py"]
 
 seed = 2025
@@ -41,6 +41,7 @@ hooks = [
 ]
 train = dict(type='DefaultTrainer')
 test = dict(type='SemSegTrainingTester', verbose=True)
+# test = dict(type='SemSegTester', verbose=True)
 
 
 model = dict(
@@ -80,15 +81,16 @@ model = dict(
     # mask_type='grid',
     mask_type='bone',
     mask_grid_size=0.1,
-    mask_rate=0.4,
+    # Local fraction masked: 1 - the checkpoint's 0.4 fraction of visible hints.
+    mask_rate=0.6,
     view1_mix_prob=0.8,
-    mask_coord=True,
+    mask_coord=False,  # Preserve XYZ; mask only color/normal with a 6-channel token.
     
     Naive_test_mode=Naive_test_mode,
     reconstruct_weight=1,
     reconstruct_color=True,
     reconstruct_normal=True,
-    reconstruct_coord=True,
+    reconstruct_coord=False,
     entropy_weight=1,
     use_entropy=False,
     
@@ -365,5 +367,5 @@ data = dict(
 )
 
 
-weight = '/home/lyd/Pointcept/exp/sceneTTT/joint_train/ptv3/joint-train-sceneTTT-24-10240-color-normal-coord-75.02/model/model_best.pth'
-save_path = 'exp/sceneTTT/reproduce-sc2s3-ptv3'
+weight = '/home/lyd/Pointcept/exp/sceneTTT-revision/1-joint-train-sc2s3/ptv3-nomask-0.4/model/model_best.pth'
+save_path = 'exp/sceneTTT/reproduce-sc2s3-ptv3-nomask-0.4'

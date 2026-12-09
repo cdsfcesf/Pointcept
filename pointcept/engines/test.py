@@ -237,7 +237,7 @@ class SemSegTester(TesterBase):
                 json.dump(submission, f, indent=4)
         
         #### ADD
-        if self.cfg.data.test.type == "S3DISDataset" and False:
+        if self.cfg.data.test.type == "S3DISDataset":
             # cls_filter = [0, 1, 2, 4, 5, 6, 9, 13]
             cls_filter = [1,2,5,6,7,8,9,10]
         else:
@@ -407,9 +407,9 @@ class SemSegTester(TesterBase):
                 m_iou = np.mean(intersection_meter.sum[categories] / (union_meter.sum[categories] + 1e-10))
                 m_acc = np.mean(intersection_meter.sum[categories] / (target_meter.sum[categories] + 1e-10))
 
-            # elif cls_filter is not None:
-            #     m_iou = np.mean((intersection_meter.sum / (union_meter.sum + 1e-10))[cls_filter])
-            #     m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
+            elif cls_filter is not None:
+                m_iou = np.mean((intersection_meter.sum / (union_meter.sum + 1e-10))[cls_filter])
+                m_acc = np.mean((intersection_meter.sum / (target_meter.sum + 1e-10))[cls_filter])
 
             else:
                 m_iou = self.mean_over_classes(intersection_meter.sum / (union_meter.sum + 1e-10))
