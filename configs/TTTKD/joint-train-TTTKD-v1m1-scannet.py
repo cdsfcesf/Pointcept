@@ -20,7 +20,7 @@ find_unused_parameters = False
 mix_prob = 0.8
 naive_test_mode = False
 
-TTT_step = 500
+TTT_step = 1
 # TTT_points_num = 204800
 TTT_points_num = 10000000
 TTT_crop_num = 1
